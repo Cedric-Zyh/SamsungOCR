@@ -2,22 +2,26 @@ import {escapeHtml} from '../core/ui.mjs';
 import {createSampleStatistics} from './statistics.mjs';
 import {createCompanyMarks, companyRowMarkup, requirementRowMarkup} from './company_marks.mjs';
 import {createSampleLibrary} from './library.mjs';
-import {createResultFilters, matchesResultFilters} from './result_filters.mjs';
+import {createResultFilters, hasResultFilters, matchesResultFilters} from './result_filters.mjs';
 import {createSampleThumbnails} from './thumbnails.mjs';
 import {createSampleExecutionMenu} from './execution_menu.mjs';
 import {createSampleRunProgress} from './run_progress.mjs';
 import {createSampleDataSession} from './data_session.mjs';
+import {danzhengtongBranchBadges, replaceDanzhengtongMarkup} from '../workbench/danzhengtong_status.mjs';
 
 const PAGE_SIZE = 6;
 const VIEW_STORAGE_KEY = 'sample-library-view-v1';
 const MODE_STORAGE_KEY = 'sample-execution-mode-v1';
 const executionModes = {
-  all: {label: '全部一起', note: '本地、清瞳、单证通一起运行'},
+  all: {label: '本地 + 清瞳 + 单证通', note: '按当前方案运行三种识别方式'},
   both: {label: '本地 + 单证通', note: '本地与单证通一起运行'},
   local: {label: '只本地', note: '仅运行当前方案中的本地模型'},
   qingtong: {label: '只清瞳', note: '仅识别印章，沿用已有字段核对'},
-  danzhengtong: {label: '只单证通', note: '仅更新单证通，保留已有的本地与清瞳结果'},
+  danzhengtong: {label: '只单证通 · 两项都测', note: '测试单证通签收区与印章，保留本地和清瞳结果'},
+  danzhengtong_page: {label: '单证通 · 只测签收区（含日期）', note: '上传去章色后的签收区，识别手写签名和日期'},
+  danzhengtong_seal: {label: '单证通 · 只测印章', note: '识别印章，沿用已有字段和日期'},
 };
+const danzhengtongOnly = new Set(['danzhengtong', 'danzhengtong_page', 'danzhengtong_seal']);
 const actionIcons = {
   preview: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   result: '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h5"/>',
@@ -42,18 +46,20 @@ export function sampleCompanyProgress(items) {
   return progressLabel(counts);
 }
 
-const emptyProgress = () => ({total: 0, completed: 0, running: 0, failed: 0});
+const emptyProgress = () => ({total: 0, completed: 0, running: 0, partial: 0, failed: 0});
 function addProgress(counts, status) {
   counts.total++;
   if (status === '已完成') counts.completed++;
   else if (status === '测试中') counts.running++;
+  else if (status === '部分完成') counts.partial++;
   else if (status === '运行失败') counts.failed++;
 }
-function progressLabel({total, completed, running, failed}) {
-  const state = total && completed === total ? 'complete' : running ? 'running' : failed ? 'failed' : completed ? 'partial' : 'untested';
+function progressLabel({total, completed, running, partial, failed}) {
+  const state = total && completed === total ? 'complete' : running ? 'running' : failed ? 'failed' : completed || partial ? 'partial' : 'untested';
   const label = state === 'complete' ? '✓ 已测完' : running ? `测试中 · 已完成 ${completed}/${total}`
-    : failed ? `已完成 ${completed}/${total} · ${failed} 张失败` : completed ? `已完成 ${completed}/${total}` : '未测试';
-  return {state, label, title: `共 ${total} 张，已完成 ${completed} 张，测试中 ${running} 张，运行失败 ${failed} 张。已测完表示测试执行完成，不代表识别结果全部正确。`};
+    : failed ? `已完成 ${completed}/${total} · ${failed} 张失败`
+    : partial ? `已完成 ${completed}/${total} · ${partial} 张部分完成` : completed ? `已完成 ${completed}/${total}` : '未测试';
+  return {state, label, title: `共 ${total} 张，已完成 ${completed} 张，部分完成 ${partial} 张，测试中 ${running} 张，运行失败 ${failed} 张。已测完表示测试执行完成，不代表识别结果全部正确。`};
 }
 
 /** Build directory progress in one pass, regardless of company/group count. */
@@ -75,15 +81,27 @@ export function sampleProgressIndex(items) {
 export function sampleCard(item, selected, evidence = '') {
   const filename = escapeHtml(item.filename), busy = item.status === '测试中';
   const checks = [['日期', item.checks?.date], ['印章', item.checks?.seal], ['签名', item.signature]];
-  const checkRow = () => `<p class="sample-card-checks">${checks.map(([label, value]) => `<span data-match="${value === '匹配' ? 'true' : value === '未执行' || (label === '签名' && value === '未识别') ? '' : 'false'}">${label} ${escapeHtml(value || '未执行')}</span>`).join('')}</p>`;
-  const detail = item.danzhengtong?.pending
-    ? `${item.retained_results ? checkRow() : ''}<p class="sample-card-checks">${item.execution_mode !== 'danzhengtong' && ['succeeded', 'failed'].includes(item.job_status) ? '常规识别已结束 · ' : ''}单证通${escapeHtml(item.danzhengtong.label)}</p>`
-    : item.status === '已完成'
+  const checkRow = () => `<p class="sample-card-checks">${checks.map(([label, value]) => {
+    const match = value === '匹配', neutral = value === '未执行' || (label === '签名' && value === '未识别');
+    return `<span${match && label === '日期' ? ' class="sample-date-match"' : ''} data-match="${match ? 'true' : neutral ? '' : 'false'}">${label} ${escapeHtml(value || '未执行')}</span>`;
+  }).join('')}</p>`;
+  const remote = item.danzhengtong;
+  const branches = remote?.status === 'cancelled' ? '<p class="sample-card-checks"><span>单证通已结束</span></p>' : danzhengtongBranchBadges(remote);
+  const regularDone = !danzhengtongOnly.has(item.execution_mode) && ['succeeded', 'failed'].includes(item.job_status);
+  const pendingNote = branches ? (regularDone ? '常规识别已结束' : '')
+    : `${regularDone ? '常规识别已结束 · ' : ''}单证通${escapeHtml(remote?.label || '')}`;
+  const detail = remote?.pending
+    ? `${item.result_id && (item.retained_results || remote.rechecking) ? checkRow() : ''}${pendingNote ? `<p class="sample-card-checks">${pendingNote}</p>` : ''}`
+    : item.status === '已完成' || item.status === '部分完成'
     ? checkRow()
-    : `<p class="${item.error ? 'sample-card-error' : ''}"${item.error ? ` title="${escapeHtml(item.error)}"` : ''}>${escapeHtml(item.error || (busy ? item.job_status === 'queued' ? '等待测试…' : '正在识别…' : '尚无测试结果'))}</p>`;
+    : remote?.branch_failed ? '' : `${item.result_id && item.retained_results ? checkRow() : ''}<p class="${item.error ? 'sample-card-error' : ''}"${item.error ? ` title="${escapeHtml(item.error)}"` : ''}>${escapeHtml(item.error || (busy ? item.job_status === 'queued' ? '等待测试…' : '正在识别…' : '尚无测试结果'))}</p>`;
+  const retryButtons = [[remote?.page, 'page', remote?.page?.input_kind === 'signing_area' ? '签收区' : '整页'],
+    [remote?.stamps, 'seal', '印章']]
+    .filter(([branch]) => branch?.retryable)
+    .map(([, branch, label]) => `<button type="button" class="mini-button" data-sample-dzt-retry="${branch}">重试${label}</button>`).join('');
   return `<article class="sample-card${selected ? ' is-selected' : ''}" data-filename="${filename}">
     <div class="sample-card-image"><button class="sample-thumbnail" type="button" data-sample-preview aria-label="预览 ${filename}"><img data-sample-src="${sampleImageUrl(item.filename, true)}" loading="lazy" alt="${filename} 样单缩略图"></button><label><input type="checkbox" data-sample-select aria-label="选择 ${filename}" ${selected ? 'checked' : ''} ${busy ? 'disabled' : ''}></label><span class="sample-state" data-status="${escapeHtml(item.status)}">${escapeHtml(item.status)}</span></div>
-    <div class="sample-card-copy"><div class="sample-card-title"><h3>${filename}</h3>${executionModes[item.execution_mode] ? `<span class="sample-execution-badge" title="最近一次测试方式">${executionModes[item.execution_mode].label}</span>` : ''}</div>${detail}${item.danzhengtong?.status === 'waiting' ? '<button type="button" class="mini-button" data-sample-dzt-query>查询单证通结果</button>' : ''}${evidence}
+    <div class="sample-card-copy"><div class="sample-card-title"><h3>${filename}</h3>${executionModes[item.execution_mode] ? `<span class="sample-execution-badge" title="最近一次测试方式">${executionModes[item.execution_mode].label}</span>` : ''}</div>${detail}${branches}${remote?.status === 'waiting' ? '<button type="button" class="mini-button" data-sample-dzt-query>查询单证通结果</button>' : ''}${retryButtons ? `<div class="sample-card-retries">${retryButtons}</div>` : ''}${evidence}
     <div class="sample-card-actions"><button type="button" data-sample-preview>${actionIcon('preview')}<span>预览</span></button><button type="button" data-sample-result ${item.result_id ? '' : 'disabled'}>${actionIcon('result')}<span>测试结果</span></button><button type="button" data-sample-run ${busy ? 'disabled' : ''}>${actionIcon('run')}<span>${busy ? '测试中…' : item.result_id || item.status === '运行失败' ? '重新测试' : '运行测试'}</span></button></div></div></article>`;
 }
 
@@ -99,6 +117,8 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
   let executionMode = 'all';
   let companyMarkup = '';
   let thumbnailsCleared = false;
+  let returnedSample = null, returnRequest = 0, listIntent = 0;
+  let runPickerTrigger = null, runScopeMarkup = '', pageEditing = false;
   const thumbnails = createSampleThumbnails({environment});
   const runProgress = createSampleRunProgress({environment, ui, services, currentCompany: () => company});
   const executionMenu = createSampleExecutionMenu({environment, ui, modes: executionModes, changed: mode => {
@@ -107,6 +127,9 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
     syncSelection();
   }});
   const resultFilters = createResultFilters({environment, ui, changed: () => {
+    listIntent++;
+    closeRunPicker();
+    resetPageInput();
     page = 1; selected.clear(); render({deferImages: true}); $('#sample-grid').scrollTop = 0;
   }});
   const companyMarks = createCompanyMarks({environment, ui, services, render: renderCompanies});
@@ -118,6 +141,7 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
     onSnapshot: acceptSnapshot,
     onRefresh: async () => {
       await runProgress.refresh();
+      runProgress.discover(items);
       $('#sample-feedback').textContent = '';
       if ($('#sample-history-dialog').open) await refreshHistory();
       await statistics.refresh();
@@ -151,6 +175,104 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
   const groupItems = () => sampleScope(items, {company, requirement});
   const visible = () => scope().slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const browseIds = () => scope().filter(item => item.result_id).map(item => item.result_id);
+  const scopeKey = () => JSON.stringify([company, requirement, $('#sample-search').value.trim(), status, resultFilters.current()]);
+  const browseContext = () => ({filterKey: scopeKey(),
+    rows: scope().map(item => ({id: item.result_id, filename: item.filename}))});
+
+  function highlightReturnedSample() {
+    let target;
+    const matches = returnedSample?.filterKey === scopeKey();
+    $$('#sample-grid [data-filename]').forEach(card => {
+      const current = matches && card.dataset.filename === returnedSample.filename;
+      card.classList.toggle('is-return-target', !!current);
+      if (current) target = card;
+    });
+    return target;
+  }
+
+  async function restoreBrowsePosition(anchor) {
+    const request = ++returnRequest, intent = listIntent;
+    const canRestore = () => anchor && request === returnRequest && intent === listIntent
+      && environment.location?.hash === '#samples' && environment.document.body?.dataset.activePage === 'samples'
+      && anchor.filterKey === scopeKey() && !$('#sample-statistics-dialog').open;
+    let restoredFilename, restoredPage;
+    function restore(allowFallback) {
+      if (!canRestore()) return;
+      const rows = scope();
+      const found = rows.findIndex(item => item.filename === anchor.filename);
+      const index = found >= 0 ? found : allowFallback ? Math.min(anchor.offset, rows.length - 1) : -1;
+      if (index < 0) return;
+      const filename = rows[index].filename, targetPage = Math.floor(index / PAGE_SIZE) + 1;
+      if (filename === restoredFilename && targetPage === restoredPage) return;
+      restoredFilename = filename; restoredPage = page = targetPage;
+      returnedSample = {filename, filterKey: anchor.filterKey};
+      resetPageInput();
+      render();
+      const card = highlightReturnedSample();
+      card?.scrollIntoView?.({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+      if (card) $('[data-sample-result]:not(:disabled), [data-sample-preview]', card)?.focus({preventScroll: true});
+    }
+    restore(false);
+    await load(false, {conditional: Boolean(anchor)});
+    restore(true);
+  }
+
+  function resetPageInput() {
+    pageEditing = false;
+    $('#sample-page-input').setAttribute('aria-invalid', 'false');
+    $('#sample-page-error').textContent = '';
+  }
+
+  function runnableScope() {
+    const scoped = requirement !== null || status || $('#sample-search').value.trim() || hasResultFilters(resultFilters.current());
+    const choices = [
+      {key: 'selected', label: '已选', rows: items.filter(item => selected.has(item.filename))},
+      {key: 'page', label: '本页', rows: visible()},
+      ...(scoped ? [{key: 'filtered', label: '当前筛选结果', rows: scope()}] : []),
+      ...(company ? [{key: 'company', label: '当前公司全部', rows: companyItems(), confirmation: '本公司全部'}] : []),
+      {key: 'all', label: '全部样单', rows: items, confirmation: '全部'},
+    ];
+    return choices.map(({key, label, rows, confirmation = ''}) => ({
+      key, label, confirmation, names: rows.filter(item => item.status !== '测试中').map(item => item.filename),
+    }));
+  }
+
+  function renderRunPicker(preferred = $('#sample-run-scope').value) {
+    if (!runPickerTrigger) return;
+    const select = $('#sample-run-scope'), choices = runnableScope();
+    const choice = choices.find(option => option.key === preferred && option.names.length);
+    const markup = '<option value="" disabled>请选择测试范围</option>' + choices.map(option =>
+      `<option value="${option.key}" ${option.names.length ? '' : 'disabled'}>${option.label} · ${option.names.length} 张</option>`).join('');
+    if (markup !== runScopeMarkup) {
+      select.innerHTML = markup; runScopeMarkup = markup;
+    }
+    select.value = choice?.key || '';
+    const confirm = $('#sample-run-confirm');
+    confirm.disabled = running || !choice;
+    confirm.textContent = choice ? `运行${choice.confirmation} ${choice.names.length} 张` : '运行测试';
+  }
+
+  function openRunPicker(trigger, preferred = selected.size ? 'selected' : '') {
+    if (running || trigger.disabled) return;
+    if (runPickerTrigger === trigger) { closeRunPicker(true); return; }
+    closeRunPicker();
+    $('#sample-selection-more').open = false;
+    runPickerTrigger = trigger;
+    trigger.setAttribute('aria-expanded', 'true');
+    $('#sample-run-picker').hidden = false;
+    renderRunPicker(preferred);
+    $('#sample-run-scope').focus();
+  }
+
+  function closeRunPicker(restoreFocus = false) {
+    if (!runPickerTrigger) return;
+    const trigger = runPickerTrigger;
+    runPickerTrigger = null;
+    executionMenu.close();
+    $('#sample-run-picker').hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) trigger.focus({preventScroll: true});
+  }
 
   function renderCompanies() {
     const progressFor = sampleProgressIndex(items);
@@ -197,6 +319,7 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
     $('#sample-select-page').indeterminate = available.some(item => selected.has(item.filename)) && !$('#sample-select-page').checked;
     $('#sample-select-page').disabled = !available.length || running;
     $('#sample-run-selected').disabled = running || !selected.size;
+    $('#sample-run-selected').textContent = selected.size ? `测试所选 ${selected.size} 张` : '测试所选';
     $('#sample-delete-selected').disabled = running || !selected.size;
     $('#sample-import-open').disabled = running;
     const classificationItems = selected.size ? items.filter(item => selected.has(item.filename))
@@ -208,9 +331,12 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
     $('#sample-clear-selection').textContent = `已选 ${selected.size} 张${selected.size ? ' · 清空' : ''}`;
     $('#sample-clear-selection').disabled = !selected.size;
     $('#sample-batch-actions').hidden = !selected.size;
-    $('#sample-run-company').title = `运行${company ? '本公司全部' : '全部'} ${companyItems().length} 张样单 · ${executionModes[executionMode].label}`;
+    if (!selected.size) $('#sample-selection-more').open = false;
+    $('#sample-run-company').title = '选择测试范围和测试方式';
     runProgress.render({submitting: submittingTests, hasRunnable: !running && companyItems().some(item => item.status !== '测试中')});
     $('#sample-result-filters-run').disabled = running || !scope().some(item => item.status !== '测试中');
+    if (running) closeRunPicker();
+    else renderRunPicker();
     $$('#sample-grid [data-sample-select]').forEach(input => {
       input.checked = selected.has(input.closest('[data-filename]').dataset.filename);
       input.closest('.sample-card').classList.toggle('is-selected', input.checked);
@@ -226,7 +352,10 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
     const rows = scope(), pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
     const names = new Set(rows.map(item => item.filename));
     selected = new Set([...selected].filter(name => names.has(name)));
-    page = Math.min(page, pages);
+    if (page > pages || (pages === 1 && pageEditing)) {
+      page = Math.min(page, pages);
+      resetPageInput();
+    }
     $('#sample-company-title').textContent = company || '全部样单';
     const groupLabel = requirement === null ? '' : requirementGroups[company]?.find(group => group.key === requirement)?.name || '未归类';
     $('#sample-library-summary').textContent = `${requirement !== null ? `当前分组 ${groupItems().length} 张 · ` : ''}${company ? `本公司 ${companyItems().length} 张` : `共 ${items.length} 张样单`} · ${sampleCompanyProgress(groupItems()).label}`;
@@ -241,7 +370,7 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
     // Polling must not replace focused controls just because selection changed.
     const renderKey = JSON.stringify([visible(), resultFilters.current()]) + Boolean(items.length);
     if (renderKey !== lastRender) {
-      $('#sample-grid').innerHTML = markup; lastRender = renderKey;
+      replaceDanzhengtongMarkup($('#sample-grid'), markup); lastRender = renderKey;
       thumbnails.replace($$('#sample-grid img[data-sample-src]'), {defer: deferImages});
       thumbnailsCleared = false;
     } else if (thumbnailsCleared) {
@@ -253,6 +382,9 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
     if (rows.length !== groupItems().length) $('#sample-page-info').textContent += `（筛选前 ${groupItems().length} 张）`;
     resultFilters.render(rows.length, groupItems().length, running, Boolean(status || $('#sample-search').value.trim()));
     $('#sample-page-number').textContent = `${page} / ${pages}`;
+    $('#sample-page-total').textContent = `/ ${pages}`;
+    if (!pageEditing) $('#sample-page-input').value = String(page);
+    $('#sample-page-input').disabled = $('#sample-page-submit').disabled = pages === 1;
     $('#sample-prev').disabled = page <= 1;
     $('#sample-next').disabled = page >= pages;
     const statusRows = sampleScope(items, {company, requirement, search: $('#sample-search').value,
@@ -265,6 +397,7 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
       button.innerHTML = `${button.dataset.sampleStatus || '全部'} <span class="sample-status-count">${count}</span>`;
     });
     syncSelection();
+    highlightReturnedSample();
   }
 
   function load(force = false, {conditional = false} = {}) {
@@ -329,7 +462,7 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
       render();
       toast(data.accepted.length ? `已开始 ${data.accepted.length} 张样单测试 · ${executionModes[mode].label}${data.skipped.length ? `，${data.skipped.length} 张已在测试中` : ''}` : '所选样单已在测试中', 'success');
       await load(true);
-      return true;
+      return data.accepted.length > 0;
     } catch (error) { toast(error.message, 'danger'); return false; }
     finally { running = false; submittingTests = false; syncSelection(); }
   }
@@ -372,7 +505,10 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
     statistics.initialize();
     companyMarks.initialize();
     library.initialize();
-    const renderFromTop = () => { render({deferImages: true}); $('#sample-grid').scrollTop = 0; };
+    const renderFromTop = () => {
+      listIntent++; closeRunPicker(); resetPageInput();
+      render({deferImages: true}); $('#sample-grid').scrollTop = 0;
+    };
     $$('[data-sample-view]').forEach(button => button.addEventListener('click', () => {
       view = button.dataset.sampleView;
       try { environment.window.localStorage?.setItem(VIEW_STORAGE_KEY, view); } catch {}
@@ -404,6 +540,23 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
     }));
     $('#sample-prev').addEventListener('click', () => { page--; renderFromTop(); });
     $('#sample-next').addEventListener('click', () => { page++; renderFromTop(); });
+    const pageInput = $('#sample-page-input');
+    pageInput.addEventListener('input', () => {
+      listIntent++;
+      resetPageInput(); pageEditing = true;
+    });
+    $('#sample-page-jump').addEventListener('submit', event => {
+      event.preventDefault();
+      const value = pageInput.value.trim(), target = Number(value);
+      const pages = Math.max(1, Math.ceil(scope().length / PAGE_SIZE));
+      if (!/^\d+$/.test(value) || target < 1 || target > pages) {
+        pageInput.setAttribute('aria-invalid', 'true');
+        $('#sample-page-error').textContent = `请输入 1 到 ${pages} 之间的整数页码。`;
+        pageInput.focus();
+        return;
+      }
+      page = target; renderFromTop();
+    });
     $('#sample-clear-selection').addEventListener('click', () => { selected.clear(); syncSelection(); });
     $('#sample-select-page').addEventListener('change', event => {
       visible().filter(item => item.status !== '测试中').forEach(item =>
@@ -420,7 +573,17 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
       if (!card) return;
       const item = items.find(row => row.filename === card.dataset.filename);
       try {
-        if (event.target.closest('[data-sample-dzt-query]')) {
+        const retry = event.target.closest('[data-sample-dzt-retry]');
+        if (retry) {
+          if (retry.disabled || running) return;
+          retry.disabled = true;
+          try {
+            await services.samples.retryDanzhengtong(item.job_id, item.danzhengtong.id, retry.dataset.sampleDztRetry);
+            toast('已安排单证通单项重试。', 'success');
+            await load(true);
+          } finally { if (retry.isConnected) retry.disabled = false; }
+        }
+        else if (event.target.closest('[data-sample-dzt-query]')) {
           const button = event.target.closest('[data-sample-dzt-query]');
           if (button.disabled) return;
           button.disabled = true;
@@ -428,16 +591,45 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
           finally { if (button.isConnected) button.disabled = false; }
         }
         else if (event.target.closest('[data-sample-run]')) await run([item.filename]);
-        else if (event.target.closest('[data-sample-result]')) await openResult(item.result_id, {browseIds: browseIds()});
+        else if (event.target.closest('[data-sample-result]')) await openResult(item.result_id, {browseIds: browseIds(), sampleBrowseContext: browseContext()});
         else if (event.target.closest('[data-sample-preview]')) {
-          if (item.result_id) await openResult(item.result_id, {preview: true, browseIds: browseIds()});
+          if (item.result_id) await openResult(item.result_id, {preview: true, browseIds: browseIds(), sampleBrowseContext: browseContext()});
           else openOriginal({filename: item.filename, sample_center: true, preview_url: sampleImageUrl(item.filename)}, event.target.closest('button'));
         }
       } catch (error) { toast(error.message, 'danger'); }
     });
-    $('#sample-run-selected').addEventListener('click', () => run([...selected]));
-    $('#sample-result-filters-run').addEventListener('click', () => run(scope().filter(item => item.status !== '测试中').map(item => item.filename)));
-    $('#sample-run-company').addEventListener('click', () => run(companyItems().map(item => item.filename)));
+    $('#sample-run-selected').addEventListener('click', () => openRunPicker($('#sample-run-selected'), 'selected'));
+    $('#sample-result-filters-run').addEventListener('click', () => openRunPicker($('#sample-result-filters-run'), 'filtered'));
+    $('#sample-run-company').addEventListener('click', () => openRunPicker($('#sample-run-company')));
+    const runScope = $('#sample-run-scope'), runPicker = $('#sample-run-picker');
+    runScope.addEventListener('change', () => renderRunPicker());
+    $('#sample-run-confirm').addEventListener('click', async () => {
+      if (running || !runPickerTrigger) return;
+      const choice = runnableScope().find(option => option.key === runScope.value);
+      if (!choice?.names.length) return;
+      closeRunPicker(true);
+      await run(choice.names);
+    });
+    environment.document.addEventListener?.('keydown', event => {
+      if (runPickerTrigger && event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault(); closeRunPicker(true);
+      }
+    });
+    environment.document.addEventListener?.('click', event => {
+      if (runPickerTrigger && !runPicker.contains(event.target)
+          && !event.target.closest?.('#sample-run-company, #sample-run-selected, #sample-result-filters-run')) closeRunPicker();
+      const more = $('#sample-selection-more');
+      if (more.open && !more.contains(event.target) && !event.target.closest?.('.retry-confirm-dialog')) more.open = false;
+    });
+    $('#sample-stop-run').addEventListener('click', async () => {
+      try {
+        const progress = await runProgress.stop();
+        if (progress) {
+          toast('本次样单运行已结束', 'success');
+          await load(true);
+        }
+      } catch (error) { toast(error.message, 'danger'); }
+    });
     $('#sample-classify').addEventListener('click', classify);
     $('#sample-history-open').addEventListener('click', showHistory);
     $('#sample-statistics-open').addEventListener('click', () => statistics.show({company, companies}));
@@ -453,10 +645,11 @@ export function createSampleCenter({environment, ui, services, flushSettings, op
       } catch (error) { toast(error.message, 'danger'); }
     });
     environment.window.addEventListener('hashchange', () => {
-      executionMenu.close();
+      closeRunPicker();
+      $('#sample-selection-more').open = false;
       thumbnails.clear(); thumbnailsCleared = true;
       $('#sample-history-dialog').close();
     });
   }
-  return {initialize, load, poll, run};
+  return {initialize, load, poll, run, restoreBrowsePosition};
 }

@@ -9,6 +9,7 @@ import {createWorkFilterState} from './filters.mjs';
 import {renderTaskCard, renderTaskEmpty} from './task_cards.mjs';
 import {createTaskDrawer} from './task_drawer.mjs';
 import {createDanzhengtongControls} from './danzhengtong.mjs';
+import {replaceDanzhengtongMarkup} from './danzhengtong_status.mjs';
 
 const WORK_PAGE_SIZE = 50;
 const START_BATCH_SIZE = 5000;
@@ -202,7 +203,7 @@ export function createProgress({
     if (progressState.queueMarkup !== markup) {
       const root = $('#queue'), active = document.activeElement;
       const focusData = root.contains?.(active) ? Object.entries(active.dataset || {})[0] : null;
-      root.innerHTML = markup; progressState.queueMarkup = markup;
+      replaceDanzhengtongMarkup(root, markup); progressState.queueMarkup = markup;
       if (focusData) $$('button,input', root).find(node => node.dataset[focusData[0]] === focusData[1])?.focus({preventScroll: true});
     }
     syncSelection();

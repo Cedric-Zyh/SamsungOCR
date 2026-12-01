@@ -198,6 +198,7 @@ def _prepare_original_inputs(builder, source, region):
 
     original = path("original")
     save_region_crop(source, original, region)
+    artifact["page_box"] = region.page_box
     artifact["original_url"] = add("original", original, "印章原图 · 仅供核对")
     color = path("color")
     save_color_isolated_seal(source, color, region)
@@ -623,7 +624,7 @@ def _prepare_ring_mask(builder, region, color, shape, provider, oriented, ring_i
         )
         if consensus is not None:
             protect_consensus_border(working, ring_input, mask_path, consensus["guide"])
-        if shape == "round":
+        if shape in {"round", "ellipse"}:
             residual = recover_residual_type_row(
                 working, ring_input, mask_path, polygons=mask_polygons,
                 orientation=orientation, geometry_source=color,

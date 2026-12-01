@@ -36,7 +36,7 @@ class SampleLibrary:
         self.directory.mkdir(exist_ok=True)
         self._truth_lock = threading.Lock()
         self._truth_signature = None
-        self._truth_names = frozenset()
+        self._truth_entries = {}
         with database.connect() as con:
             con.execute('''CREATE TABLE IF NOT EXISTS sample_library (
                 filename TEXT PRIMARY KEY, storage_name TEXT NOT NULL DEFAULT '',
@@ -67,7 +67,7 @@ class SampleLibrary:
         if row and row['deleted_at'] and not include_deleted:
             raise KeyError(name)
         if not (row and row['storage_name']):
-            if name not in self._builtin_names() or Path(name).suffix.lower() not in self.paths.allowed_extensions:
+            if name not in self._builtin_truth() or Path(name).suffix.lower() not in self.paths.allowed_extensions:
                 raise KeyError(name)
         root = self.directory if row and row['storage_name'] else self.paths.data_dir
         source = (root / (row['storage_name'] if row and row['storage_name'] else name)).resolve()
@@ -75,8 +75,16 @@ class SampleLibrary:
             raise KeyError(name)
         return source
 
-    def _builtin_names(self):
-        """Reload the built-in allowlist only when its source file changes."""
+    def entry(self, name, *, connection):
+        try:
+            self.source(name, connection=connection)
+        except KeyError:
+            return None
+        row = connection.execute('SELECT entry_json FROM sample_library WHERE filename=?', (name,)).fetchone()
+        return json.loads(row['entry_json']) if row else self._builtin_truth().get(name)
+
+    def _builtin_truth(self):
+        """Reload the built-in annotations only when their source file changes."""
         path = Path(self.paths.ground_truth_path)
         with self._truth_lock:
             try:
@@ -85,9 +93,9 @@ class SampleLibrary:
             except FileNotFoundError:
                 signature = (str(path.resolve()), None, None)
             if signature != self._truth_signature:
-                self._truth_names = frozenset(load_ground_truth(path))
+                self._truth_entries = load_ground_truth(path)
                 self._truth_signature = signature
-            return self._truth_names
+            return self._truth_entries
 
     def import_files(self, files, company):
         if not 1 <= len(files) <= 100:

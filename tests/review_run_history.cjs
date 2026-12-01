@@ -430,13 +430,13 @@ function harness() {
   }
   document.body = makeNode(); document.createElement = () => makeNode();
   const $ = selector => nodes.get(selector) || document.body.children.find(node=>`#${node.id}`===selector) || null;
-  for (const selector of ['#review-runs-open','[data-run-count]','#review-dialog']) nodes.set(selector,makeNode());
+  nodes.set('#review-dialog', makeNode());
   const services = Object.fromEntries(['samples','records'].map(source=>[source,{recognitionCalls:id=>
     new Promise((resolve,reject)=>calls.push({source,id,resolve,reject}))}]));
   const history = createReviewRunHistory({environment,ui:{$},services});
   history.initialize();
   function mount(id = 9,sample = true) {
-    for (const selector of ['#review-runs-panel','#review-runs-body','#review-runs-title','.review-layout','#review-form','[data-runs-close]']) nodes.set(selector,makeNode());
+    for (const selector of ['#review-runs-open','[data-run-count]','#review-runs-panel','#review-runs-body','#review-runs-title','.review-layout','#review-form','[data-runs-close]']) nodes.set(selector,makeNode());
     $('#review-dialog').open = true;
     $('#review-runs-panel').hidden = true;
     $('.review-layout').appendChild($('#review-runs-panel'));
@@ -591,15 +591,20 @@ test('refresh errors retain existing data and first-load failures escape errors 
   assert.match(h.$('#review-runs-body').innerHTML,/seal_1.png/);
 });
 
-test('a delayed old close event cannot clear a reopened dialog and dynamic panels bind once', async () => {
+test('a delayed old close event cannot clear a reopened dialog and each new review button binds once', async () => {
   const h = harness();
   h.history.setContext({id:9},{sample:true});
   assert.equal(h.$('#review-runs-panel').handlers.click.length,1);
+  assert.equal(h.$('#review-runs-open').handlers.click.length,1);
   await h.$('#review-dialog').emit('close');
   assert.equal(h.$('#review-runs-open').hidden,false);
   const opening = h.history.open(); h.calls[0].resolve(response([],{available:false})); await opening;
   assert.equal(h.$('[data-run-count]').textContent,'—');
   h.$('#review-dialog').open = false; await h.$('#review-dialog').emit('close');
   assert.equal(h.history.isOpen(),false); assert.equal(h.$('#review-runs-open').hidden,true);
-  h.mount(10); assert.equal(h.$('#review-runs-panel').handlers.click.length,1);
+  h.mount(10);
+  assert.equal(h.$('#review-runs-panel').handlers.click.length,1);
+  const next = h.$('#review-runs-open').emit('click');
+  assert.deepEqual([h.calls[1].source,h.calls[1].id],['samples',10]);
+  h.calls[1].resolve(response([],{available:false})); await next;
 });

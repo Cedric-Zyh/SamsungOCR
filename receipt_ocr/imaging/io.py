@@ -22,6 +22,10 @@ def _decode_image(path: str | Path) -> np.ndarray:
 
 def _decode_pixels(path: str | Path) -> np.ndarray:
     data = np.fromfile(str(path), dtype=np.uint8)
+    return _decode_image_data(data, path)
+
+
+def _decode_image_data(data: np.ndarray, path: str | Path) -> np.ndarray:
     image = cv2.imdecode(data, cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError(f"无法解码图片: {path}")

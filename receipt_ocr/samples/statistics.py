@@ -9,11 +9,13 @@ from datetime import date
 import re
 from collections import Counter
 
+from receipt_ocr.domain.sample_date_annotation import confirmed_sample_date
 from receipt_ocr.domain.sample_problems import resolve_problem_annotations
 from receipt_ocr.domain.sample_seal_decision import sample_seal_decision
+from receipt_ocr.domain.saved_evidence import provider_trace
 from receipt_ocr.providers.registry import PROVIDERS
 from .channel_filters import RECOGNITION_SOURCES, source_availability
-from .result_filters import sample_result_filters
+from .result_filters import sample_job_rows_sql, sample_recognition_config, sample_result_filters
 
 
 def _date(value):
@@ -67,12 +69,7 @@ def evaluate_sample(name, truth, job):
     result = json.loads(job.get("result_json") or "{}")
     payload = json.loads(job.get("payload_json") or "{}")
     options = payload.get("sample_options") or payload
-    config = options.get("recognition_config")
-    if options.get('_preserve_provider_results') and isinstance(result.get('recognition_config'), dict):
-        config = result['recognition_config']
-    if not isinstance(config, dict):
-        config = result.get("recognition_config")
-    config = config if isinstance(config, dict) else None
+    config = sample_recognition_config(options, result)
     variants = (result.get("recognition_variants") or {}).get("seal") or []
     primary = result.get("seal_check") or {}
     methods = list((config or {}).get("seal") or [])
@@ -105,21 +102,35 @@ def evaluate_sample(name, truth, job):
     fields = truth.get("fields") or {}
     requirement = (result.get("fields") or {}).get("签章要求") or fields.get("签章要求", "")
     expected_seal = ("匹配" if truth["seal_should_match"] else "不匹配") if isinstance(truth.get("seal_should_match"), bool) else None
-    expected_date = ("" if truth.get("date_present") is False else truth.get("actual_date"))
+    expected_date = confirmed_sample_date(truth)
     date_check = result.get("date_check") or {}
     date_enabled = bool(config.get("date")) if config is not None else bool(date_check)
+    # A full recognition crash can save an empty date placeholder. Keep that
+    # failure visible while relying on stage evidence for partial results.
+    no_date_result = not result or (result.get('overall') == '识别失败'
+        and not date_check.get('actual') and not (result.get('recognition_variants') or {}).get('date'))
+    whole_date_failure = failure if no_date_result else ''
+    date_failure = date_check.get('error') or whole_date_failure
+    no_seal_result = not result or (result.get('overall') == '识别失败'
+        and not any(result.get(key) for key in ('recognition_variants', 'danzhengtong', 'danzhengtong_seal'))
+        and not any(primary.get(key) for key in ('recognized', 'display_text', 'dual_check', 'local_channel')))
+    whole_seal_failure = failure if no_seal_result else ''
     date_cell = _evaluate(date_check, value=date_check.get("actual", ""), expected=expected_date,
-                          date_channel=True, error=failure, missing=availability(date_enabled))
+                          date_channel=True, error=date_failure, missing=availability(date_enabled))
     sources = sample_result_filters(job, truth, result=result)
 
-    def source_evaluation(current, *, date_channel=False, evidence=()):
+    def source_evaluation(current, *, date_channel=False, evidence=(), stage_error=''):
         state = source_availability(job, current['state'] != '未运行', *evidence) or current['state']
+        if stage_error and state == '缺少结果':
+            state = '调用失败'
         unavailable = {'未测试': '未测试', '未运行': '未运行', '测试中': '测试中', '缺少结果': '未运行'}
         if state in unavailable:
             return _cell(unavailable[state], note='未保存该来源的独立结果' if state == '缺少结果' else '')
+        source_error = stage_error or ('该来源识别失败' if state == '调用失败' else '')
+        whole_failure = whole_date_failure if date_channel else whole_seal_failure
         return _evaluate({'status': '识别失败' if state == '调用失败' else state},
                          value='' if state == '调用失败' else current['value'], expected=expected_date if date_channel else expected_seal,
-                         date_channel=date_channel, error='该来源识别失败' if state == '调用失败' else failure,
+                         date_channel=date_channel, error=source_error or whole_failure,
                          missing='executed', requirement=requirement)
 
     dates = {key: source_evaluation(current, date_channel=True)
@@ -139,7 +150,8 @@ def evaluate_sample(name, truth, job):
             (remote.get("message") or "清瞳识别失败") if remote.get("status") == "识别失败" else "")
         seals[f"qingtong_{key}"] = _evaluate(
             decision, value=check.get(field, ""), expected=expected_seal,
-            error=remote_error or failure, missing=availability("qingtong" in methods), requirement=requirement)
+            error=remote_error or check.get('error') or decision.get('error') or whole_seal_failure,
+            missing=availability("qingtong" in methods), requirement=requirement)
     for method in local_methods:
         variant = next((v for v in variants if v.get("method") == method), None)
         fallback = {}
@@ -151,17 +163,23 @@ def evaluate_sample(name, truth, job):
         # Never assemble unrelated candidate strings into a synthetic reading.
         seals[f"local:{method}"] = _evaluate(
             check, value=check.get("recognized") or check.get("display_text", ""),
-            expected=expected_seal, error=(variant or {}).get("error") or failure,
+            expected=expected_seal, error=(variant or {}).get("error") or check.get('error') or whole_seal_failure,
             missing=availability(method in methods), requirement=requirement)
     dzt = next((variant for variant in variants if variant.get('method') == 'danzhengtong'), {})
     details = dzt.get('details') or {}
     dzt_cell = sources['seals']['danzhengtong']
     legacy_remote = (methods == ['danzhengtong'] or primary.get('recognition_mode') == 'danzhengtong'
                      or any('单证通' in str(primary.get(key) or '') for key in ('source', 'backend')))
-    if not dzt and not variants and (not legacy_remote or isinstance(primary.get('human_confirmed_match'), bool)):
+    trace = provider_trace(result, 'seal', details) if dzt or 'danzhengtong_seal' in result else {}
+    # Some requests may have returned text even when another stamp timed out.
+    stamp_error = trace.get('preparation_error') or next((
+        request.get('error') or '单证通印章请求未完成'
+        for request in trace.get('requests') or [] if request.get('status') in {'failed', 'unknown'}
+    ), '')
+    if not dzt and not trace and not variants and (not legacy_remote or isinstance(primary.get('human_confirmed_match'), bool)):
         dzt_cell = {**dzt_cell, 'state': '缺少结果' if terminal else dzt_cell['state'], 'value': ''}
     seals['danzhengtong'] = source_evaluation(dzt_cell,
-        evidence=(dzt, details, details.get('danzhengtong'), details.get('seal_check')))
+        evidence=(dzt, details, trace, details.get('seal_check')), stage_error=stamp_error)
     return {
         "filename": name, "company": str(fields.get("客户名称") or "").strip() or "未分类",
         "result_id": job.get("result_id"), "job_status": status,
@@ -245,16 +263,14 @@ def sample_statistics(center, task_id=""):
         if task_id and task_id not in {batch["id"] for batch in batches}:
             raise KeyError(task_id)
         # Snapshot configuration and raw results belong to the same job.
-        jobs = {row["filename"]: dict(row) for row in con.execute("""
-            SELECT j.filename,j.status,j.result_id,j.error_message,j.payload_json,r.result_json,
+        jobs = {row["filename"]: dict(row) for row in con.execute(f"""
+            SELECT j.filename,CASE WHEN j.status='cancelled' AND r.id IS NOT NULL THEN 'succeeded'
+                ELSE j.status END AS status,r.id AS result_id,j.error_message,j.payload_json,r.result_json,
                 j.task_id,b.name AS task_name,j.created_at,j.started_at,j.finished_at
             FROM recognition_jobs j
             LEFT JOIN results r ON r.id=j.result_id AND r.deleted_at=''
             LEFT JOIN batch_tasks b ON b.id=j.task_id
-            WHERE j.rowid IN (
-                SELECT MAX(rowid) FROM recognition_jobs
-                WHERE (?='' OR task_id=?) GROUP BY filename
-            )
+            WHERE j.rowid IN ({sample_job_rows_sql()}) AND (?='' OR j.task_id=?)
         """, (task_id, task_id))}
     rows = [evaluate_sample(name, truth, jobs.get(name, {}))
             for name, truth in catalog.items() if not task_id or name in jobs]

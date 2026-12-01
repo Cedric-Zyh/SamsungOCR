@@ -4,8 +4,13 @@ import hashlib
 import json
 from pathlib import PurePosixPath
 
+from receipt_ocr.application.deferred_document import combine_saved, empty_snapshot
+from receipt_ocr.application.danzhengtong_input import uses_signing_area
 from receipt_ocr.application.retained_providers import retained_branch
+from receipt_ocr.domain.decision_provenance import PROVENANCE_KEY, attach_retained_sources
+from receipt_ocr.domain.stages import STAGES
 from receipt_ocr.persistence.database_clock import now_iso
+from .execution import DANZHENGTONG_ONLY, REGULAR_ONLY
 
 
 _AUTOMATIC_REVIEW_ACTIONS = (
@@ -21,33 +26,90 @@ def _has_sample_review(con, row, result):
         (row['id'], *_AUTOMATIC_REVIEW_ACTIONS)).fetchone())
 
 
-def preserve_sample_results(store, con, job):
-    options = json.loads(job['payload_json'])
-    rowid = con.execute('SELECT rowid FROM recognition_jobs WHERE id=?', (job['id'],)).fetchone()[0]
+def _previous_results(con, job, *, include_failed=False):
     history = con.execute('''SELECT r.result_json,j.branch_snapshot_json,j.payload_json FROM recognition_jobs j
         JOIN results r ON r.id=j.result_id AND r.deleted_at=''
-        WHERE j.filename=? AND j.rowid<? AND j.status='succeeded' ORDER BY j.rowid DESC''',
-        (job['filename'], rowid)).fetchall()
+        WHERE j.filename=? AND j.rowid<(SELECT rowid FROM recognition_jobs WHERE id=?)
+          AND (j.status='succeeded' OR (? AND j.status='failed'))
+        ORDER BY j.rowid DESC''', (job['filename'], job['id'], include_failed))
+    for row in history:
+        result = json.loads(row['result_json'])
+        previous_options = json.loads(row['payload_json'])
+        result.setdefault('recognition_config', previous_options.get('recognition_config') or {})
+        yield result, json.loads(row['branch_snapshot_json'])
+
+
+def _mark_preservation(con, job, options, preserved):
+    options.update(_provider_preservation_checked=True, _preserve_provider_results=preserved)
+    options['sample_options'] = {**options.get('sample_options', {}),
+                                '_provider_preservation_checked': True,
+                                '_preserve_provider_results': preserved}
+    con.execute('UPDATE recognition_jobs SET payload_json=? WHERE id=?',
+                (json.dumps(options, ensure_ascii=False), job['id']))
+
+
+def merge_regular_sample_result(store, con, job, result, snapshot, *, error=''):
+    options = json.loads(job['payload_json'])
+    if options.get('_sample_execution_mode') not in REGULAR_ONLY:
+        return result, snapshot
+    plan = options['recognition_config']
+    try:
+        source = store.library.source(job['filename'], connection=con)
+        digest = (snapshot or {}).get('source_hash') or hashlib.sha256(source.read_bytes()).hexdigest()
+    except (KeyError, FileNotFoundError):
+        return result, snapshot
+    retained = retained_branch(_previous_results(con, job, include_failed=True), plan, digest,
+                               keep_unselected=True)
+    _mark_preservation(con, job, options, bool(retained))
+    if not retained:
+        return result, snapshot
+
+    saved = retained['snapshot']
+    if snapshot is None:
+        # Results predating assembly snapshots can still have independent readings.
+        current = retained_branch([({**result, 'recognition_config': plan}, {})], {}, digest,
+                                  keep_unselected=True)
+        snapshot = current['snapshot'] if current else empty_snapshot(plan, result.get('fields'))
+    snapshot = deepcopy(snapshot)
+    snapshot['source_hash'] = digest
+    if not (snapshot.get('context') or {}).get('primary_backend'):
+        snapshot['context'] = saved['context']
+        snapshot['evidence'] = {**snapshot.get('evidence', {}), **saved['evidence']}
+    snapshot['previous_fields'] = {**saved['previous_fields'], **snapshot['previous_fields']}
+    sources = (saved.get(PROVENANCE_KEY) or {}).get('retained_sources') or {}
+    attach_retained_sources(snapshot, sources)
+    for stage in STAGES:
+        refreshed = plan.get(stage, [])
+        current = [entry for entry in snapshot['results'].get(stage, []) if entry['method'] in refreshed]
+        if error:
+            current = [{'method': method, 'error': error} for method in refreshed]
+        snapshot['results'][stage] = current + saved['results'][stage]
+        snapshot['config'][stage] = list(dict.fromkeys([*refreshed, *saved['config'][stage]]))
+    combined = combine_saved(source, job['filename'], snapshot, preserve_provider_checks=True)
+    for stage, variants in saved['retained_variants'].items():
+        originals = {item['method']: item for item in variants}
+        combined['recognition_variants'][stage] = [
+            deepcopy(originals.get(item['method'], item))
+            for item in combined['recognition_variants'][stage]
+        ]
+    merged = {**result, **combined}
+    if error:
+        merged.update({key: result[key] for key in ('overall', 'final_result', 'review_status', 'review_reasons')})
+    return merged, snapshot
+
+
+def preserve_sample_results(store, con, job):
+    options = json.loads(job['payload_json'])
+    selective = options.get('_sample_execution_mode') in DANZHENGTONG_ONLY.keys() - {'danzhengtong'}
     # The caller may already have spilled a large result to disk and hold an
     # exclusive write lock. A second connection would wait on our own transaction.
     source = store.library.source(job['filename'], connection=con)
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
-    def observations():
-        for row in history:
-            result = json.loads(row['result_json'])
-            previous_options = json.loads(row['payload_json'])
-            result.setdefault('recognition_config', previous_options.get('recognition_config') or {})
-            yield result, json.loads(row['branch_snapshot_json'])
-
-    branch = retained_branch(observations(), options['recognition_config'], digest)
-    options['_provider_preservation_checked'] = True
-    if branch:
-        options['_preserve_provider_results'] = True
-    options['sample_options'] = {**options.get('sample_options', {}),
-                                '_provider_preservation_checked': True,
-                                '_preserve_provider_results': bool(branch)}
-    con.execute('UPDATE recognition_jobs SET payload_json=? WHERE id=?',
-                (json.dumps(options, ensure_ascii=False), job['id']))
+    plan = options['recognition_config']
+    branch = retained_branch(_previous_results(con, job, include_failed=selective),
+                             plan, digest,
+                             keep_other_dzt_stages=selective or uses_signing_area(plan))
+    _mark_preservation(con, job, options, bool(branch))
     if not branch:
         return False
     result = deepcopy(branch['base'])
@@ -99,6 +161,36 @@ def restore_previous_sample_results(store):
             except (KeyError, FileNotFoundError):
                 continue  # Deleted sample sources must never be resurrected.
             if preserved:
+                store.refresh_task(con, job['task_id'])
+
+
+def restore_previous_regular_results(store):
+    """Recover hidden provider evidence for the latest older single-source result."""
+    candidate = """FROM recognition_jobs j JOIN results r ON r.id=j.result_id AND r.deleted_at=''
+        WHERE j.status='succeeded' AND json_extract(j.payload_json,'$._sample_execution_mode') IN ('local','qingtong')
+          AND COALESCE(json_extract(j.payload_json,'$._provider_preservation_checked'),0)=0
+          AND NOT EXISTS (SELECT 1 FROM recognition_jobs newer WHERE newer.filename=j.filename AND newer.rowid>j.rowid)
+          AND EXISTS (SELECT 1 FROM recognition_jobs older JOIN results prior ON prior.id=older.result_id
+                      WHERE older.filename=j.filename AND older.rowid<j.rowid AND prior.deleted_at='')"""
+    with store.database.connect() as con:
+        ids = [row[0] for row in con.execute('SELECT j.id ' + candidate)]
+    for job_id in ids:
+        with store.database.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            job = con.execute('SELECT j.* ' + candidate + ' AND j.id=?', (job_id,)).fetchone()
+            if not job:
+                continue
+            row = con.execute('SELECT * FROM results WHERE id=?', (job['result_id'],)).fetchone()
+            result = json.loads(row['result_json'])
+            if _has_sample_review(con, row, result):
+                continue
+            branch = json.loads(job['branch_snapshot_json'])
+            merged, snapshot = merge_regular_sample_result(store, con, job, result, branch.get('snapshot'))
+            if merged is not result:
+                store.database.result_writes.restore_retained_result(
+                    row['id'], merged, row['preview_name'], connection=con,
+                )
+                store.save_branch(con, job, row['id'], snapshot, merged)
                 store.refresh_task(con, job['task_id'])
 
 

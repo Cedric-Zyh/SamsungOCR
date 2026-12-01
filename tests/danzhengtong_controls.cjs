@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {remoteAction, remoteResultMarkup, createDanzhengtongControls} = require('../static/modules/workbench/danzhengtong.mjs');
+const {danzhengtongBranchBadges, replaceDanzhengtongMarkup} = require('../static/modules/workbench/danzhengtong_status.mjs');
 const {ReceiptQueue} = require('../static/modules/core/queue.mjs');
 
 function node() {
@@ -68,6 +69,34 @@ test('a queued sibling does not hide manual querying of an accepted branch', asy
   assert.equal($('#dzt-query-all').disabled, false);
   await $('#dzt-query-all').click();
   assert.deepEqual(calls, [[['mixed'], 'query']]);
+});
+
+test('branch badges distinguish a returned date input from stamps that are still pending', () => {
+  const page = {status: 'completed', input_kind: 'signing_area'};
+  const stamps = {total: 3, completed: 1, waiting: 2, prepared: true};
+  const html = danzhengtongBranchBadges({id: 'remote-a', status: 'waiting', page, stamps});
+  assert.match(html, /data-tone="returned" data-dzt-branch="remote-a:page" data-dzt-returned="1">签收区（含日期） 已返回/);
+  assert.match(html, /data-dzt-branch="remote-a:seal" data-dzt-returned="1">印章 1\/3 已返回，2 枚等待返回/);
+  assert.doesNotMatch(danzhengtongBranchBadges({page: {status: 'skipped'}, stamps}), /整页|签收区/);
+  assert.doesNotMatch(danzhengtongBranchBadges({page}), /印章/);
+});
+
+test('the fade starts only for a branch whose returned count increased since the last render', () => {
+  let badges = [], animated = [];
+  const root = {
+    querySelectorAll: () => badges,
+    set innerHTML(branches) { badges = branches.map(([dztBranch, dztReturned]) => ({
+      dataset: {dztBranch, dztReturned}, classList: {add: () => animated.push(dztBranch)},
+    })); },
+  };
+  replaceDanzhengtongMarkup(root, [['a:page', 0], ['a:seal', 0]]);
+  replaceDanzhengtongMarkup(root, [['a:page', 1], ['a:seal', 0], ['b:page', 1]]);
+  assert.deepEqual(animated, ['a:page']);
+  animated = [];
+  replaceDanzhengtongMarkup(root, [['a:page', 1], ['a:seal', 0], ['b:page', 1]]);
+  assert.deepEqual(animated, []);
+  replaceDanzhengtongMarkup(root, [['a:page', 1], ['a:seal', 1], ['b:page', 1]]);
+  assert.deepEqual(animated, ['a:seal']);
 });
 
 test('day-level remote querying includes every import despite a stale task batch', async () => {
@@ -214,7 +243,6 @@ test('view action opens the dedicated results in the existing dialog without sub
   await document.click({closest: selector => selector === '[data-dzt-action]' ? button : null});
   assert.deepEqual(calls, ['job-one']);
   assert.equal(dialog.open, true);
-  assert.equal(dialog.dataset.jobId, 'job-one');
   assert.match($('#dzt-result-body').innerHTML, /弹窗中的新印章/);
 });
 
@@ -236,15 +264,13 @@ function delayedViews() {
   return {$, dialog, requests, calls, view, navigate: () => events.get('hashchange')()};
 }
 
-test('late view responses never replace the latest receipt or its resubmit target', async () => {
+test('late view responses never replace the latest receipt', async () => {
   const h = delayedViews(), first = h.view('older'), latest = h.view('latest');
   h.requests.get('latest').resolve({label: 'latest result'}); await latest;
   h.requests.get('older').resolve({label: 'older result'}); await first;
-  assert.equal(h.dialog.dataset.jobId, 'latest');
   assert.match(h.$('#dzt-result-body').innerHTML, /latest result/);
   assert.doesNotMatch(h.$('#dzt-result-body').innerHTML, /older result/);
-  await h.$('#dzt-resubmit').click();
-  assert.deepEqual(h.calls.filter(call => call[0] !== 'toast'), [[['latest'], 'resubmit']]);
+  assert.deepEqual(h.calls, []);
 });
 
 test('leaving or closing a remote view invalidates outstanding responses and old errors', async () => {
@@ -253,7 +279,6 @@ test('leaving or closing a remote view invalidates outstanding responses and old
   h.navigate();
   h.requests.get('next').resolve({label: 'next result'}); await next;
   assert(!h.dialog.open);
-  assert.equal(h.dialog.dataset.jobId, undefined);
   assert.deepEqual(h.calls, []);
   const ready = h.view('ready');
   h.requests.get('ready').resolve({label: 'ready result'}); await ready;
@@ -261,5 +286,5 @@ test('leaving or closing a remote view invalidates outstanding responses and old
   await h.$('#dzt-result-close').click();
   h.requests.get('pending').resolve({label: 'pending result'}); await pending;
   assert(!h.dialog.open);
-  assert(h.$('#dzt-resubmit').disabled);
+  assert.doesNotMatch(h.$('#dzt-result-body').innerHTML, /pending result/);
 });

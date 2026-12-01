@@ -19,13 +19,13 @@ def empty_snapshot(config, previous_fields=None):
     }).to_json()
 
 
-def mark_danzhengtong_pending(result, config):
+def mark_danzhengtong_pending(result, config, *, pending_plan=None):
     """Retain the evaluated regular result while the selected remote lane waits."""
     from ..domain.decision import apply_pending_verdict
     output = deepcopy(result)
     output['recognition_config'] = deepcopy(config)
     for stage in STAGES:
-        if 'danzhengtong' not in config[stage]:
+        if 'danzhengtong' not in (pending_plan or config)[stage]:
             continue
         output.setdefault('recognition_status', {})[stage] = '等待单证通结果'
         variants = output.setdefault('recognition_variants', {}).setdefault(stage, [])
@@ -35,13 +35,23 @@ def mark_danzhengtong_pending(result, config):
     return apply_pending_verdict(output)
 
 
-def combine_saved(source, filename, snapshot, *, remote=None, remote_seal=None, pending=False, preserve_provider_checks=False):
+def combine_saved(source, filename, snapshot, *, remote=None, remote_seal=None, pending=False,
+                  preserve_provider_checks=False, remote_plan=None):
     from ..danzhengtong import normalize_result, stage_result
 
     saved = DocumentSnapshot.from_json(snapshot)
     context = saved.restore_context(source, filename)
     config, results = saved.config, saved.results
-    fields = selected_document_fields(results['fields'], saved.previous_fields)
+    previous_fields = saved.previous_fields
+    page_config = config if remote_plan is None else remote_plan
+    page_stages = {stage for stage in STAGES if 'danzhengtong' in page_config.get(stage, ())
+                   and stage != 'products' and not (stage == 'seal' and remote_seal is not None)}
+    signing_area = (remote or {}).get('input_kind') == 'signing_area'
+    if signing_area:
+        page_stages.intersection_update({'date', 'handwriting'})
+        if remote.get('local_required_date') and not previous_fields.get('要求到货'):
+            previous_fields = {**previous_fields, '要求到货': remote['local_required_date']}
+    fields = selected_document_fields(results['fields'], previous_fields)
     failures = list(saved.errors)
 
     def failed_stage(stage, message):
@@ -52,16 +62,15 @@ def combine_saved(source, filename, snapshot, *, remote=None, remote_seal=None, 
     remote_failed = bool(remote and remote.get('status') in {'failed', 'unknown'})
     if remote_failed:
         for stage in STAGES:
-            if ('danzhengtong' in config[stage] and stage != 'products'
-                    and not (stage == 'seal' and remote_seal is not None)):
+            if stage in page_stages:
                 failed_stage(stage, remote.get('error') or '单证通整页识别失败')
     if remote and not remote_failed:
-        cache = {'fixture': normalize_result(remote['result']['commitResult']), 'trace': remote}
-        if 'danzhengtong' in config['fields']:
+        cache = {'fixture': normalize_result(remote['result']['commitResult'], signing_area=signing_area), 'trace': remote}
+        if 'fields' in page_stages:
             results['fields'].append(StageOutcome.completed('fields', 'danzhengtong', stage_result(context, 'fields', cache, fields)))
         fields = selected_document_fields(results['fields'], fields)
         for stage in STAGES:
-            if stage != 'fields' and not (stage == 'seal' and remote_seal is not None) and 'danzhengtong' in config[stage]:
+            if stage != 'fields' and stage in page_stages:
                 results[stage].append(StageOutcome.completed(stage, 'danzhengtong', stage_result(context, stage, cache, fields)))
     if remote_seal is not None and 'danzhengtong' in config['seal']:
         from ..danzhengtong_seal import build_stage_result
@@ -90,8 +99,6 @@ def combine_saved(source, filename, snapshot, *, remote=None, remote_seal=None, 
     # Scope the current policy context to this operation. Reusing saved checks
     # does not relabel their original rules, and a seal-only response cannot
     # claim that the saved date was evaluated under today's comparison policy.
-    page_stages = {stage for stage in STAGES if 'danzhengtong' in config[stage]
-                   and stage != 'products' and not (stage == 'seal' and remote_seal is not None)}
     fresh_page = bool(page_stages and completed_real_trace(remote)
                       and not inactive(remote.get('result'))
                       and isinstance((remote.get('result') or {}).get('commitResult'), dict))

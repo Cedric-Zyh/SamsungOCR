@@ -1,11 +1,20 @@
 import {escapeHtml, statusPill} from '../core/ui.mjs';
-import {sealImageUrl} from './seal_workspace.mjs';
+import {sealImageUrl, normalizedPageBox, reviewEvidencePage} from './page_location.mjs';
 
 const objects = value => Array.isArray(value) ? value.filter(row => row && typeof row === 'object') : [];
 const text = value => typeof value === 'string' ? value.trim() : '';
 const readings = variants => [...new Set(objects(variants).flatMap(row => row.ocr_texts || []).map(text).filter(Boolean))].join(' / ');
 const button = (label, url, caption = '查看图片') => sealImageUrl(url)
   ? `<button type="button" class="text-button" data-region-evidence-url="${escapeHtml(url)}" data-region-evidence-label="${escapeHtml(label)}" aria-label="查看${escapeHtml(label)}">${caption} ›</button>` : '';
+
+function dateDecisionBox(item) {
+  // Legacy date evidence saved recognized line boxes in full-page coordinates.
+  const boxes = objects(item.decision_rows).map(normalizedPageBox).filter(Boolean);
+  if (!boxes.length) return null;
+  const left = Math.min(...boxes.map(box => box[0])), top = Math.min(...boxes.map(box => box[1]));
+  const right = Math.max(...boxes.map(box => box[0] + box[2])), bottom = Math.max(...boxes.map(box => box[1] + box[3]));
+  return normalizedPageBox([left, top, right - left, bottom - top]);
+}
 
 export function dateWorkspaceModel(record) {
   const artifacts = objects(record.processing_artifacts?.date);
@@ -27,12 +36,19 @@ export function dateWorkspaceModel(record) {
       return {label, url, text: readings(rows), note: rows.map(row => row.recognition_scope).filter(Boolean).join('；')};
     });
   const check = record.date_check || {};
-  const original = sealImageUrl(item.date_line_original_url || item.original_url);
-  const processed = sealImageUrl(item.date_line_positioned_frame_clean_url || item.date_line_color_clean_url || item.color_clean_url || item.line_clean_url);
+  const lineOriginal = sealImageUrl(item.date_line_original_url), regionOriginal = sealImageUrl(item.original_url);
+  const lineProcessed = sealImageUrl(item.date_line_positioned_frame_clean_url) || sealImageUrl(item.date_line_color_clean_url);
+  const regionProcessed = sealImageUrl(item.color_clean_url) || sealImageUrl(item.line_clean_url);
+  const original = lineOriginal || regionOriginal, processed = lineProcessed || regionProcessed;
+  const comparison = original && processed && Boolean(lineOriginal) === Boolean(lineProcessed) ? [original, processed] : [];
   const preferred = processed || original;
   const preferredLabel = steps.find(step => step.url === preferred)?.label || (processed ? '处理后' : '日期区域原图');
   const rawReadings = readings(lineVariants) || readings(item.ocr_variants);
+  const page = reviewEvidencePage(record);
+  const location = preferred && (preferred === lineProcessed || preferred === lineOriginal) && normalizedPageBox(item.date_line_page_box)
+    || normalizedPageBox(item.page_box) || page.dateBox || dateDecisionBox(item);
   return {group: 'date', label: '日期区域', original, processed, preferred, preferredLabel, steps,
+    comparison, location, pageUrl: location ? page.url : '', pageLabel: page.label,
     result: text(check.actual_display || check.actual), required: text(record.fields?.['要求到货'] || check.required),
     status: check.status === '匹配' && !check.reliable ? '匹配待确认' : check.status || '未识别',
     rawReadings, message: text(check.message),
@@ -53,14 +69,21 @@ export function requirementWorkspaceModel(record) {
   ]).filter(row => sealImageUrl(row.url));
   const original = sealImageUrl(item.original_url), processed = sealImageUrl(item.color_clean_url);
   const [width, height] = item.page_size || [], box = item.crop_box;
-  const location = Array.isArray(box) && box.length === 4 && box.every(Number.isFinite)
-    && width > 0 && height > 0 && box[0] >= 0 && box[1] >= 0 && box[2] <= width && box[3] <= height
-    && box[2] > box[0] && box[3] > box[1] ? [box[0] / width, box[1] / height, (box[2] - box[0]) / width, (box[3] - box[1]) / height] : null;
+  const cropLocation = Array.isArray(box) && box.length === 4 && box.every(Number.isFinite) && width > 0 && height > 0
+    ? normalizedPageBox([box[0] / width, box[1] / height, (box[2] - box[0]) / width, (box[3] - box[1]) / height]) : null;
+  const source = record.page_group?.footer_result_id ? record.review_evidence_page : record;
+  const footer = source?.signature_footer;
+  const verifiedAnchor = ['printed_requirement', 'recovered_requirement_and_table'].includes(footer?.method)
+    ? normalizedPageBox(footer.anchor) : null;
+  const location = cropLocation || verifiedAnchor || [footer?.anchor, ...objects(source?.ocr_observations)]
+    .filter(row => row && /^\s*(?:签[章幸草]|章)要求/u.test(row.text) && row.y >= .35 && row.y <= .75)
+    .map(normalizedPageBox).find(Boolean) || null;
+  const page = reviewEvidencePage(record);
   const rawReadings = [...new Set(artifacts.map(row => text(row.ocr_text)).filter(Boolean))].join(' / ');
   return {group: 'requirement', label: '签章要求', original, processed, steps,
     result: text(record.fields?.['签章要求']), rawReadings,
     source: text(record.field_metadata?.['签章要求']?.source) || (item.ocr_scope === 'clean_page' ? '整页识别结果' : ''),
-    pageUrl: location ? sealImageUrl(record.preview_url) : '', location,
+    comparison: original && processed ? [original, processed] : [], pageUrl: location ? page.url : '', pageLabel: page.label, location,
   };
 }
 
@@ -79,11 +102,11 @@ export function renderRegionWorkspace(model) {
 
 export function bindRegionWorkspace(root, model, previewRegion) {
   if (!root?.querySelectorAll) return;
-  const show = (url, label, location = null, evidenceSelected = false) => previewRegion?.({...model, url, evidenceLabel: label, location, evidenceSelected});
+  const show = (url, label, evidenceSelected = false) => previewRegion?.({...model, url, evidenceLabel: label, evidenceSelected});
   root.querySelectorAll('[data-region-evidence-url]').forEach(button => button.addEventListener('click', () => {
     root.querySelectorAll('[data-region-evidence-url]').forEach(node => node.setAttribute('aria-pressed', String(node === button)));
-    show(button.dataset.regionEvidenceUrl, button.dataset.regionEvidenceLabel, null, true);
+    show(button.dataset.regionEvidenceUrl, button.dataset.regionEvidenceLabel, true);
   }));
-  root.querySelector('[data-region-location]')?.addEventListener('click', () => show(model.pageUrl, '整页定位', model.location));
+  root.querySelector('[data-region-location]')?.addEventListener('click', () => show(model.pageUrl, model.pageLabel || '整页定位'));
   return () => show(model.preferred || model.original || model.processed, model.preferredLabel || (model.original ? `${model.label}原图` : '处理后'));
 }

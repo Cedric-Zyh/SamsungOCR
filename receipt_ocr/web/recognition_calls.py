@@ -12,7 +12,8 @@ def recognition_calls_response(database, result_id, *, samples=False):
         # Failed sample executions bypass SampleCenter's successful-result
         # URL projection, but use the same sample artifact directory.
         for call in data["calls"]:
-            url = call.get("image_url", "")
-            if url.startswith("/files/artifacts/"):
-                call["image_url"] = url.replace("/files/artifacts/", "/files/samples/artifacts/", 1)
+            for key in ("image_url", "preprocessed_page_url"):
+                url = call.get(key, "")
+                if url.startswith("/files/artifacts/"):
+                    call[key] = url.replace("/files/artifacts/", "/files/samples/artifacts/", 1)
     return jsonify(data)

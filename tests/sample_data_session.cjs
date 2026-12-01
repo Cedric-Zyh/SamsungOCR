@@ -76,6 +76,12 @@ test('remote-only submission retains existing evidence and does not mutate a rec
   assert(!('danzhengtong' in full.items[0]));
   assert(!('result_filters' in full.items[0]));
   assert.equal(remote.items[0].danzhengtong.pending, true);
+  for (const mode of ['local', 'qingtong', 'danzhengtong_page', 'danzhengtong_seal']) {
+    const refreshed = acceptedSampleRun(source, ['one.jpg'], mode).items[0];
+    assert.equal(refreshed.retained_results, true);
+    assert.equal(refreshed.result_id, 8);
+    assert.equal(refreshed.result_filters, source.items[0].result_filters);
+  }
 });
 
 test('accepted jobs activate polling even before the next server snapshot', async () => {

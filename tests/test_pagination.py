@@ -54,6 +54,9 @@ def test_export_projection_merges_continuation_rows_into_one_receipt():
         "date": [{"original_url": "/date.jpg"}],
         "seals": [{"original_url": "/seal.jpg"}],
     }
+    cover["preview_url"] = "/files/previews/cover.jpg"
+    continuation.update(stored_name="footer.jpg", preview_url="/files/previews/footer.jpg",
+                        preview_date_box=[.2, .7, .25, .08])
 
     merged = merge_paginated_results([continuation, cover])
 
@@ -69,6 +72,11 @@ def test_export_projection_merges_continuation_rows_into_one_receipt():
     assert merged[0]["date_check"]["source_page"] == "7284571207_01.jpg"
     assert merged[0]["seal_check"]["status"] == "匹配"
     assert merged[0]["processing_artifacts"]["date"][0]["original_url"] == "/date.jpg"
+    assert merged[0]["preview_url"] == cover["preview_url"]
+    assert merged[0]["review_evidence_page"] == {
+        "filename": "7284571207_01.jpg", "stored_name": "footer.jpg", "preview_url": "/files/previews/footer.jpg",
+        "preview_date_box": [.2, .7, .25, .08], "page_number": 2,
+    }
 
 
 def test_paginated_rows_use_numeric_order_instead_of_lexicographic_order():

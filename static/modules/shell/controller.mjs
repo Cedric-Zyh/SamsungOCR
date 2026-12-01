@@ -54,7 +54,7 @@ export function createApplication(environment, options = {}) {
     api,
     services,
     startReviewScope: (...args) => review_queue.startReviewScope(...args),
-    retryOne: (...args) => imports.retryOne(...args),
+    retryByScope: (...args) => imports.retryByScope(...args),
     openProcessHistory: (...args) => process_history.open(...args),
     refreshVisibleResults,
     onSelectionChanged: () => progress.syncStartRecognition(),
@@ -105,7 +105,7 @@ export function createApplication(environment, options = {}) {
     loadDailyResults: (...args) => progress.loadDailyResults(...args),
     loadRecords: (...args) => records.loadRecords(...args),
     loadReport: (...args) => report.loadReport(...args),
-    loadSamples: () => sample_center.load(),
+    loadSamples: anchor => sample_center.restoreBrowsePosition(anchor),
     loadSealCenter: (...args) => seal_center.load(...args)
   });
   const review = createReview({
@@ -127,7 +127,8 @@ export function createApplication(environment, options = {}) {
     startReviewScope: (...args) => review_queue.startReviewScope(...args),
     markReviewSaved: (...args) => review_queue.markReviewSaved(...args),
     ensureReviewScope: (...args) => review_queue.ensureReviewScope(...args),
-    retrySample: async filename => { if (await sample_center.run([filename])) review.closeModal(); },
+    retrySample: filename => sample_center.run([filename]),
+    getRecordBrowse: (id, mode) => records.getBrowseContext(id, mode === 'review' ? reviewState.reviewScope : null),
     getReviewScope: () => document.body.dataset.activePage === 'records'
       ? records.getReviewScope('filtered')
       : {kind: 'day', label: `${$('#progress-date').value || ''} · 当天全部`, filters: {import_date: $('#progress-date').value || ''}},

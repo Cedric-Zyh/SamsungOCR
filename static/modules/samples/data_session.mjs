@@ -48,16 +48,17 @@ export function createSampleDataSession({list, now = () => Date.now(), isActive 
   return {load, poll, markAccepted, get snapshot() { return snapshot; }};
 }
 
-/** Optimistic submission state: preserve other providers only for remote-only
- * additions. The server snapshot and unrelated sample rows remain untouched. */
+/** Keep the previous evidence visible while a single source is refreshed. */
 export function acceptedSampleRun(snapshot, filenames, mode) {
   const accepted = new Set(filenames);
   return {...snapshot, items: snapshot.items.map(item => {
     if (!accepted.has(item.filename)) return item;
     const updated = {...item, status: '测试中', job_status: 'queued', error: '', execution_mode: mode};
-    if (mode === 'danzhengtong' && item.result_id) {
+    const remoteOnly = ['danzhengtong', 'danzhengtong_page', 'danzhengtong_seal'].includes(mode);
+    if (item.result_id && (remoteOnly || mode === 'local' || mode === 'qingtong')) {
       updated.retained_results = true;
-      updated.danzhengtong = {pending: true, status: 'queued', label: '等待提交'};
+      if (remoteOnly) updated.danzhengtong = {pending: true, status: 'queued', label: '等待提交'};
+      else delete updated.danzhengtong;
     } else {
       delete updated.danzhengtong;
       delete updated.result_filters;

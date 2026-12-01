@@ -1,7 +1,7 @@
 """Keep saved provider observations when refreshing only one provider."""
 from copy import deepcopy
 
-from .deferred_document import empty_snapshot
+from .deferred_document import combine_saved, empty_snapshot, mark_danzhengtong_pending
 from .saved_footer import saved_footer_evidence
 from .variant_projection import replay_variant
 from ..domain.decision_provenance import PROVENANCE_KEY, attach_retained_sources, retained_source_context
@@ -22,11 +22,19 @@ def merge_artifacts(*sources):
     return merged
 
 
-def retained_branch(history, remote_plan, source_hash):
+def retained_branch(history, remote_plan, source_hash, *, keep_other_dzt_stages=False,
+                    keep_unselected=False):
     """Newest observation per provider wins; history entries are newest first."""
     base, snapshot, retained = None, None, {stage: {} for stage in STAGES}
     original_variants = {stage: {} for stage in STAGES}
     retained_sources = {}
+
+    def keep(stage, method):
+        if keep_unselected:
+            return method not in remote_plan.get(stage, [])
+        return method != 'danzhengtong' or (keep_other_dzt_stages
+                                          and method not in remote_plan.get(stage, []))
+
     for result, saved in history:
         saved_snapshot = saved.get('snapshot') or {}
         if saved_snapshot.get('source_hash') not in (None, '', source_hash):
@@ -37,7 +45,7 @@ def retained_branch(history, remote_plan, source_hash):
             # Public variants also work for results saved before assembly snapshots.
             rendered = []
             for variant in variants.get(stage) or []:
-                if variant.get('method') == 'danzhengtong':
+                if not keep(stage, variant.get('method')):
                     continue
                 # The newest provider outcome owns its slot, including an
                 # empty failed/waiting outcome. Dropping that marker would let
@@ -47,14 +55,14 @@ def retained_branch(history, remote_plan, source_hash):
             if rendered:
                 observations[stage] = rendered
             if not observations.get(stage):
-                methods = [method for method in (result.get('recognition_config') or {}).get(stage, [])
-                           if method != 'danzhengtong']
+                declared = (result.get('recognition_config') or {}).get(stage, [])
+                methods = [method for method in declared if keep(stage, method)]
                 key = {'fields': 'fields', 'products': 'product_table', 'handwriting': 'handwriting_fields',
                        'date': 'date_check', 'seal': 'seal_check'}[stage]
-                if len(methods) == 1 and result.get(key):
+                if len(methods) == 1 and (not keep_unselected or len(declared) == 1) and result.get(key):
                     # Older single-provider results stored observations at the top level.
                     observations[stage] = [{'method': methods[0], 'result': deepcopy(result)}]
-        if not any(v.get('method') != 'danzhengtong' for values in observations.values() for v in values):
+        if not any(keep(stage, v.get('method')) for stage, values in observations.items() for v in values):
             continue
         if base is None:
             base = deepcopy(result)
@@ -81,7 +89,7 @@ def retained_branch(history, remote_plan, source_hash):
         for stage in STAGES:
             for observation in observations.get(stage) or []:
                 method = observation['method']
-                if method != 'danzhengtong' and method not in retained[stage]:
+                if keep(stage, method) and method not in retained[stage]:
                     retained[stage][method] = deepcopy(observation)
                     source = result if PROVENANCE_KEY in result else saved_snapshot
                     retained_sources.setdefault(stage, {})[method] = retained_source_context(source, stage, method)
@@ -96,7 +104,7 @@ def retained_branch(history, remote_plan, source_hash):
     for stage in STAGES:
         snapshot['results'][stage] = list(retained[stage].values())
         snapshot['config'][stage] = list(retained[stage])
-        if 'danzhengtong' in remote_plan.get(stage, []):
+        if not keep_unselected and 'danzhengtong' in remote_plan.get(stage, []):
             snapshot['config'][stage].append('danzhengtong')
     snapshot['source_hash'] = source_hash
     snapshot['retained_variants'] = {stage: list(values.values()) for stage, values in original_variants.items()}
@@ -121,7 +129,10 @@ def merge_retained_result(branch, combined):
         # DZT observations are deliberately rerun, while QingTong observations
         # come from the newest retained variant. Historical images remain
         # inspectable but cannot outvote the replacement text, even at one URL.
-        if (artifact.get('provider') == 'danzhengtong'
+        if ((artifact.get('provider') == 'danzhengtong'
+             and not any(variant.get('method') == 'danzhengtong'
+                         for variant in branch['snapshot'].get('retained_variants', {}).get('seal', []))
+             and (artifact not in (current_seals or [])))
                 or (artifact.get('source') == '清瞳印章区域' and isinstance(current_seals, list)
                     and artifact not in current_seals)):
             artifact.update(execution_status='skipped', skip_reason='superseded_provider_evidence')
@@ -130,6 +141,38 @@ def merge_retained_result(branch, combined):
         if not variants:
             continue
         incoming = (combined.get('recognition_variants') or {}).get(stage) or []
+        methods = {variant['method'] for variant in variants}
         result.setdefault('recognition_variants', {})[stage] = (
-            deepcopy(variants) + [variant for variant in incoming if variant.get('method') == 'danzhengtong'])
+            deepcopy(variants) + [variant for variant in incoming if variant['method'] not in methods])
     return result
+
+
+def merge_scoped_retry(source, filename, result, snapshot, plan, current, saved, *, pending):
+    """Refresh just the selected methods using the receipt's current evidence."""
+    retained = retained_branch([(current, saved)], plan, snapshot['source_hash'],
+                               keep_unselected=True)
+    if not retained:
+        return result, snapshot
+    previous = retained['snapshot']
+    if not (snapshot.get('context') or {}).get('primary_backend'):
+        snapshot['context'] = previous['context']
+        snapshot['evidence'] = {**snapshot['evidence'], **previous['evidence']}
+    snapshot['previous_fields'] = {**previous['previous_fields'], **snapshot['previous_fields']}
+    sources = (previous.get(PROVENANCE_KEY) or {}).get('retained_sources') or {}
+    attach_retained_sources(snapshot, sources)
+    for stage in STAGES:
+        snapshot['results'][stage].extend(previous['results'][stage])
+        snapshot['config'][stage] = list(dict.fromkeys([*plan[stage], *previous['config'][stage]]))
+    combined = combine_saved(source, filename, snapshot, preserve_provider_checks=True)
+    for stage, variants in previous['retained_variants'].items():
+        originals = {variant['method']: variant for variant in variants}
+        combined['recognition_variants'][stage] = [
+            deepcopy(originals.get(item['method'], item)) for item in combined['recognition_variants'][stage]
+        ]
+    combined['processing_artifacts'] = merge_artifacts(
+        combined.get('processing_artifacts'), result.get('processing_artifacts'))
+    merged = {**result, **combined}
+    if pending:
+        snapshot['retained_variants'] = previous['retained_variants']
+        merged = mark_danzhengtong_pending(merged, snapshot['config'], pending_plan=plan)
+    return merged, snapshot

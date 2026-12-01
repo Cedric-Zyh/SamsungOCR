@@ -21,7 +21,24 @@
 .review-page .review-issue-list button[aria-pressed="true"],
 .review-page .review-issue-list button.is-active { border-color:#b19670; background:var(--archive-accent-wash); color:var(--archive-ink); font-weight:600; }
 .review-page .review-focus-target { border-color:#b19670!important; box-shadow:0 0 0 2px #d2be9f, 0 0 0 5px #d2be9f44; background:#fbf7ee; }
+.review-page .review-focus-target:is([data-check-card="date"],[data-check-card="seal"]) { box-shadow:none; }
 .review-page details.check-block.review-focus-target { position:relative; z-index:1; }
+.review-page .review-save-state.saved { color:#516342; }
+.review-comparison-before { display:none; }
+.review-text-difference { border-radius:2px; background:#f1dfbf; color:#714820; }
+@media (prefers-reduced-motion:no-preference) {
+  .review-after-save .review-form>:not(.review-actions), .review-page [data-preview].review-next-image {
+    animation:review-next-in .12s ease-out;
+  }
+  @keyframes review-next-in { from { opacity:.68; } to { opacity:1; } }
+  .review-comparison-before {
+    display:block; position:absolute; z-index:1; border:1px solid #c5c2b8; background:#fff; pointer-events:none;
+    animation:review-comparison-out .12s ease-out forwards;
+  }
+  @keyframes review-comparison-out { to { opacity:0; } }
+  .review-text-difference { animation:review-difference-in .55s ease-out; }
+  @keyframes review-difference-in { from { background-color:#e7be7d; } }
+}
 
 /* The review close control and scrollable record region already have clear
  * placement; avoid adding a large outer focus frame around those containers. */

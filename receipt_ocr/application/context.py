@@ -1,8 +1,12 @@
 """Evidence shared by the stages of one image, never by separate jobs."""
 
 from copy import deepcopy
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
+
+from PIL import Image
 
 from ..domain.documents.types import classify_document
 from ..domain.issues import issue
@@ -20,11 +24,15 @@ from ..runtime.scope import provider_allowed
 
 
 class DocumentContext:
-    def __init__(self, source, *, filename=None, text_recognizer: TextRecognizer | None = None):
+    def __init__(self, source, *, filename=None, text_recognizer: TextRecognizer | None = None,
+                 printed_page_file=None, danzhengtong_red_only=False):
         self.source = Path(source).resolve()
         self.filename = filename or self.source.name
         self._pages = {}
         self._printed_image = None
+        self._printed_page_file = printed_page_file
+        self._danzhengtong_red_only = danzhengtong_red_only
+        self._printed_page_lock = Lock()
         self._qr = None
         self.document_type = {
             "type": "unclassified",
@@ -68,17 +76,32 @@ class DocumentContext:
 
     def printed_page_image(self):
         """Return a copy of the exact, full-size printed OCR input pixels."""
-        if self._printed_image is None:
-            with measure("printed_page_preprocess"):
-                self._printed_image = printed_page_image(self.source)
-        return self._printed_image.copy()
+        with self._printed_page_lock:
+            if self._printed_image is None:
+                with measure("printed_page_preprocess"):
+                    if self._printed_page_file is None:
+                        self._printed_image = printed_page_image(self.source)
+                    else:
+                        with Image.open(self._printed_page_file()) as cached:
+                            self._printed_image = cached.copy()
+            return self._printed_image.copy()
 
-    def _recognize_printed_page(self, source, *, backend):
-        # Keep the reusable page key on the original source. The temporary
-        # image is lossless, and never becomes the date/seal stage's source.
+    @contextmanager
+    def printed_page_input(self, *, danzhengtong=False):
+        """Supply a lossless input for a whole-page OCR call or upload."""
+        red_only = danzhengtong and self._danzhengtong_red_only
+        if not red_only and self._printed_page_file is not None:
+            yield self._printed_page_file()
+            return
         with TemporaryDirectory(prefix="receipt-printed-page-") as directory:
             path = Path(directory) / "page-color-clean.png"
-            self.printed_page_image().save(path)
+            image = (printed_page_image(self.source, red_only=True) if red_only
+                     else self.printed_page_image())
+            image.save(path)
+            yield path
+
+    def _recognize_printed_page(self, source, *, backend):
+        with self.printed_page_input() as path:
             return self.text_recognizer.recognize(path, backend=backend)
 
     def refresh_footer(self, rows, recovered_row=None):

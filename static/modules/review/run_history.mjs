@@ -9,7 +9,7 @@ export function createReviewRunHistory({environment, ui, services}) {
   const button = () => $('#review-runs-open');
   let context = null, data = null, request = 0, opened = false, loading = false;
   let dialog = null, origin = null, selectedSpan = '';
-  const boundPanels = new WeakSet();
+  const boundPanels = new WeakSet(), boundOpeners = new WeakSet();
 
   function restorePanel() {
     if (!origin) return;
@@ -59,15 +59,20 @@ export function createReviewRunHistory({environment, ui, services}) {
   function setContext(item, {sample = false} = {}) {
     clear();
     const id = item?.id || item?.result_id;
-    if (!id || !button() || !panel()) return;
+    const opener = button(), content = panel();
+    if (!id || !opener || !content) return;
     context = {id, sample, filename:item.filename || '', timing:item};
-    button().hidden = false;
-    button().disabled = false;
-    button().setAttribute('aria-controls','review-runs-dialog');
+    opener.hidden = false;
+    opener.disabled = false;
+    opener.setAttribute('aria-controls','review-runs-dialog');
+    if (!boundOpeners.has(opener)) {
+      opener.addEventListener('click', open);
+      boundOpeners.add(opener);
+    }
     if ($('#review-runs-title')) $('#review-runs-title').textContent = '本次识别明细';
-    if (!boundPanels.has(panel())) {
-      panel().addEventListener?.('click', handlePanelClick);
-      boundPanels.add(panel());
+    if (!boundPanels.has(content)) {
+      content.addEventListener?.('click', handlePanelClick);
+      boundPanels.add(content);
     }
   }
 
@@ -151,7 +156,6 @@ export function createReviewRunHistory({environment, ui, services}) {
   }
 
   function initialize() {
-    button()?.addEventListener?.('click', open);
     environment.document?.addEventListener?.('keydown', event => {
       if (!opened || event.key !== 'Escape') return;
       event.preventDefault(); event.stopImmediatePropagation?.(); event.stopPropagation?.();

@@ -1,11 +1,15 @@
 """Single-document async gateway adapter for the production service."""
 from copy import deepcopy
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
+from tempfile import TemporaryDirectory
 import json
 import mimetypes
 import os
 from pathlib import Path
+from shutil import copyfile
 import time
 import threading
 
@@ -280,11 +284,12 @@ class Client:
                 invocation.finish()
 
 
-def normalize_result(commit):
+def normalize_result(commit, *, signing_area=False):
     """Map the verified single-scene response; preserve empty and numeric zero values."""
     from .domain.fields.schema import OUTPUT_FIELDS
     fields, metadata = {}, {}
-    for name in (*OUTPUT_FIELDS, '收货客户印章'):
+    names = ('仓库接收人', '实收数量', '拒收数量', '签收日期') if signing_area else (*OUTPUT_FIELDS, '收货客户印章')
+    for name in names:
         item = commit.get(name)
         if item is None:
             item = {'value': ''}
@@ -300,6 +305,41 @@ def normalize_result(commit):
     return {'fields': fields, 'metadata': metadata, 'simulated': False}
 
 
+def recognize_document(context, client, *, signing_area=False, artifact_dir=None, artifact_url_prefix=''):
+    """Send the color-clean input selected for the document scene."""
+    filename = Path(context.filename).with_suffix('.png').name
+    with context.printed_page_input(danzhengtong=True) as source:
+        preprocessed_page_url = ''
+        if artifact_dir and artifact_url_prefix:
+            saved = Path(artifact_dir) / 'danzhengtong-page-input.png'
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            copyfile(source, saved)
+            source = saved
+            preprocessed_page_url = f"{artifact_url_prefix.rstrip('/')}/{saved.name}"
+        if not signing_area:
+            fixture, trace = client.recognize(source, file_name=filename)
+            if preprocessed_page_url:
+                trace = {**trace, 'input_kind': 'full_page', 'input_url': preprocessed_page_url}
+            return fixture, trace
+        from .application.danzhengtong_input import locate_signing_area, prepare_signing_area
+
+        client.action = '签收区日期识别'
+        filename = f'{Path(filename).stem}-signing-area.png'
+        anchor_y, required, rows = locate_signing_area(
+            source, anchor_y=getattr(context.footer_anchor, 'y', None),
+            rows=context.primary_rows, recognizer=context.text_recognizer)
+        normalizer = partial(normalize_result, signing_area=True)
+        directory = nullcontext(artifact_dir) if artifact_dir else TemporaryDirectory(prefix='receipt-signing-area-')
+        with directory as output:
+            upload, layout = prepare_signing_area(source, output, anchor_y, rows=rows)
+            fixture, trace = client.recognize(upload, file_name=filename, normalizer=normalizer)
+        evidence = ({
+            'preprocessed_page_url': preprocessed_page_url, 'input_layout': layout,
+            'input_url': f"{artifact_url_prefix.rstrip('/')}/{upload.name}",
+        } if preprocessed_page_url else {})
+        return fixture, {**trace, **evidence, 'input_kind': 'signing_area', 'local_required_date': required}
+
+
 def stage_result(context, stage, cache, previous_fields=None):
     from .application.pipeline import empty_result
     from .domain.fields.schema import PRINTED_FIELDS
@@ -312,7 +352,9 @@ def stage_result(context, stage, cache, previous_fields=None):
         client = None
         try:
             client = Client()
-            fixture, trace = client.recognize(context.source, file_name=context.filename)
+            fixture, trace = (client.recognize(context.source, file_name=context.filename)
+                              if stage == 'seal' else recognize_document(
+                                  context, client, signing_area=stage == 'date'))
             cache.update(fixture=fixture, trace=trace)
         except Exception as exc:
             cache['error'] = str(exc)
@@ -339,7 +381,8 @@ def stage_result(context, stage, cache, previous_fields=None):
         raise ValueError('当前单证通场景未提供商品明细，请选择本地商品识别')
     elif stage == 'date':
         raw_date = fixture['fields']['签收日期']
-        result['date_check'] = compare_dates((previous_fields or {}).get('要求到货', ''), parse_date(raw_date))
+        required = (previous_fields or {}).get('要求到货') or trace.get('local_required_date', '')
+        result['date_check'] = compare_dates(required, parse_date(raw_date))
         result['date_check'].update(reliable=result['date_check']['status'] in {'匹配', '不匹配'},
                                    simulated=False, backend='单证通', source='单证通', raw_text=raw_date,
                                    provider_ratio=fixture.get('metadata', {}).get('签收日期', {}).get('provider_ratio'))

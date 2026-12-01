@@ -26,6 +26,10 @@ class SealRegion:
     pixel_ratio: float
     qingtong_cls: str = ""
 
+    @property
+    def page_box(self) -> tuple[float, float, float, float]:
+        return self.x, self.y, self.width, self.height
+
     def to_dict(self) -> dict:
         value = asdict(self)
         if not self.qingtong_cls:

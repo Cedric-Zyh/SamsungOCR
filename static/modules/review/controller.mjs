@@ -15,6 +15,8 @@ import {createSealPreview} from './seal_preview.mjs';
 import {sealWorkspaceModel, preferredSealIndex, sealWorkspaceLabel} from './seal_workspace.mjs';
 import {sealWorkspaceArtifacts} from './seal_artifacts.mjs';
 import {dateWorkspaceModel, requirementWorkspaceModel} from './region_workspace.mjs';
+import {reviewEvidencePage, savedPageComparison, recordedPageComparison} from './page_location.mjs';
+import {reviewPageRegions} from './page_regions.mjs';
 
 const optionalStageReasons = new Set([
   '部分识别：未执行项目不能据此判定整单通过',
@@ -25,7 +27,7 @@ export function createReview({
   environment, ui, reviewNavigation, reviewState, api, services = createApiClients(api), ReceiptWorkbench, fieldSchema, fieldEditor,
   renderProductTable, renderArtifacts, renderHistory, renderGroundTruth, loadReviewQueue,
   continueReview, refreshVisibleResults, retryOne,
-  startReviewScope, markReviewSaved, getReviewScope, ensureReviewScope, retrySample
+  startReviewScope, markReviewSaved, getReviewScope, ensureReviewScope, retrySample, getRecordBrowse
 }) {
   services = services && typeof services === 'object' ? services : createApiClients(api);
   const {document, window, location} = environment;
@@ -34,18 +36,25 @@ export function createReview({
   const reviewPreview = createReviewPreview({environment, ui});
   let evidenceSource = null;
   let activeSealPreview = null;
-  const sealPreview = createSealPreview({environment, ui, showSource: source => {
+  let recordBrowse = null;
+  let imageRequest = 0;
+  const pageComparisonInputs = new Map();
+  const sealPreview = createSealPreview({environment, ui, showSource: (source, options) => {
     evidenceSource = source;
     let index = reviewState.reviewImages.findIndex(image => image.group === source.group);
-    if (index < 0) index = reviewState.reviewImages.push(source) - 1;
-    setReviewImage(index, `${source.label} · 可拖动与缩放`, {evidence: true});
+    if (index < 0) index = reviewState.reviewImages.push({...source, location: null}) - 1;
+    setReviewImage(index, `${source.label} · 可拖动与缩放`, {evidence: true, ...options});
   }});
   const sampleBrowse = createSampleBrowse({ui, reviewState, openReview});
   const runHistory = createReviewRunHistory({environment, ui, reviewState, services});
 
   const {submitReview} = createReviewSubmission({
     ui, reviewState, services, currentReadiness, syncReviewReadiness,
-    markReviewSaved, continueReview, refreshVisibleResults
+    markReviewSaved: (id, status) => {
+      markReviewSaved(id, status);
+      reviewNavigation?.trackSaved?.(reviewState.current);
+    },
+    continueReview, refreshVisibleResults
   });
   const saveSampleAnnotations = createSampleAnnotationSubmission({
     ui, reviewState, services, renderHistory, refreshVisibleResults,
@@ -102,8 +111,10 @@ export function createReview({
   function setReviewDirty() {
     reviewState.reviewDirty = true;
     reviewState.reviewEditVersion++;
-    $('[data-save-state]').textContent = '有未保存的修改';
-    $('[data-save-state]').classList.add('unsaved');
+    const saveState = $('[data-save-state]');
+    saveState.textContent = '有未保存的修改';
+    saveState.classList.remove('saved');
+    saveState.classList.add('unsaved');
     syncReviewReadiness();
   }
   const {setupDateConfirmation, setupSealConfirmation, setupSignatureConfirmation} = createReviewEditors({
@@ -123,16 +134,23 @@ export function createReview({
     renderArtifacts, canLeaveReview, retryOne, submitReview, saveSampleAnnotations, setReviewDirty, syncReviewReadiness, renderStandard,
     returnPresentation: () => reviewNavigation.presentation()
   });
-  function renderReview(item, id, mode) {
+  function renderReview(item, id, mode, options) {
     runHistory.clear();
-    renderReviewForm(item, id, mode);
+    activeSealPreview = null;
+    pageComparisonInputs.clear();
+    renderReviewForm(item, id, mode, options);
     runHistory.setContext({...item, id}, {sample: reviewState.sampleView});
   }
   function showReviewEmpty({loading = false, error = ''} = {}) {
     runHistory.clear();
     reviewPreview.cancel();
+    reviewImage.clearLocation();
+    reviewImage.clearPageLayers();
+    pageComparisonInputs.clear();
     reviewState.current = null;
     sampleBrowse.clear();
+    recordBrowse = null;
+    reviewState.sampleBrowseContext = null;
     reviewState.reviewDirty = false;
     $('#review-modal').classList.add('hidden');
     $('#review-empty').classList.remove('hidden');
@@ -148,28 +166,85 @@ export function createReview({
     const evidence = options.evidence || (options.retry && evidenceSource);
     if (!evidence) { sealPreview.clear(); evidenceSource = null; }
     const source = evidence ? evidenceSource : reviewState.reviewImages?.[index], content = $('#review-content');
-    reviewState.reviewImageIndex = index; reviewState.reviewZoom = 1;
+    const record = reviewState.current || {};
+    const request = ++imageRequest;
+    const wholePage = source?.group === 'page' || source?.group === 'cover';
+    const evidencePage = wholePage && reviewEvidencePage(record);
+    const showsEvidence = evidencePage && [evidencePage.url, evidencePage.previewUrl].includes(source.url);
+    const page = showsEvidence ? evidencePage : wholePage && reviewEvidencePage(record, false);
+    const requirement = requirementWorkspaceModel(record);
+    const imageReady = $('[data-image-viewport]', content)?.dataset.imageState === 'ready';
+    const preserveView = Boolean(options.preserveView && imageReady);
+    reviewState.reviewImageIndex = index;
     $$('[data-image-source-group]', content).forEach(button => {
       const group = button.dataset.imageSourceGroup;
       const available = reviewState.reviewImages?.some(image => image.group === group)
-        || (group === 'seal' && sealWorkspaceArtifacts(reviewState.current).some(item => sealWorkspaceModel(item).preferred))
-        || (group === 'requirement' && reviewState.current?.processing_artifacts?.signature_requirement?.some(item => item.original_url || item.color_clean_url));
+        || (group === 'date' && dateWorkspaceModel(record).pageUrl)
+        || (group === 'seal' && sealWorkspaceArtifacts(record).some(item => sealWorkspaceModel(item).preferred))
+        || (group === 'requirement' && (requirement.original || requirement.processed || requirement.pageUrl));
       button.disabled = !available;
+      if (group === 'cover') button.classList.toggle('hidden', !available);
       button.setAttribute('aria-pressed', String(!!source && group === source.group));
     });
     $$('[data-focus-image]', content).forEach(button => button.setAttribute('aria-pressed', String(button.dataset.focusImage === source?.group)));
+    const regions = showsEvidence ? reviewPageRegions(record) : [];
+    reviewImage.reset({preserveView});
     reviewPreview.show(source, {
-      caption: note || (source?.group === 'page' ? '整页回单 · 拖动查看，按住 ⌘ / Ctrl 滚轮缩放' : source ? `${source.label} · 原色裁剪图，可拖动与缩放` : '当前记录没有保存可用的预览图片'),
+      caption: note || (wholePage ? `${source.label}${regions.length ? ' · 点击框放大定位' : ''}`
+        : source ? `${source.label} · 原色裁剪图，可拖动与缩放` : '当前记录没有保存可用的预览图片'),
       alt: source ? `${reviewState.current.filename} · ${source.label}` : '',
-      canFallback: source?.group !== 'page' && reviewState.reviewImages.some(image => image.group === 'page'),
+      canFallback: !wholePage && reviewState.reviewImages.some(image => image.group === 'page'),
       retry: options.retry,
+      focusTarget: options.focusTarget,
+      preserveView,
     });
-    reviewImage.reset();
+    if (source?.location) reviewImage.locate(source.location, source.locationLabel);
+    if (!page) return;
+    reviewImage.showPageLayers(regions, {onHover: highlightPageSeal});
+    const comparison = savedPageComparison(page);
+    if (comparison && comparison.url !== source.url) reviewImage.setPageComparison(comparison);
+    else if (!comparison && page.recordId && (page.upload || (showsEvidence && record.page_group?.footer_result_id))) {
+      const service = services[reviewState.sampleView ? 'samples' : 'records'];
+      if (!service?.recognitionCalls) return;
+      if (!pageComparisonInputs.has(page.recordId)) {
+        pageComparisonInputs.set(page.recordId, Promise.resolve().then(() => service.recognitionCalls(page.recordId))
+          .then(calls => recordedPageComparison(page, calls), () => null));
+      }
+      pageComparisonInputs.get(page.recordId).then(input => {
+        if (input && input.url !== source.url && request === imageRequest && reviewState.current === record) reviewImage.setPageComparison(input);
+      });
+    }
   }
-  function focusReviewImage(group) {
+  function highlightPageSeal(region) {
+    const content = $('#review-content');
+    const readout = $('[data-page-seal-readout]', content);
+    const text = region ? `${region.label} · ${region.detail?.text || region.detail?.emptyText || '未保存识别结果'}` : '';
+    if (readout) {
+      readout.hidden = !region;
+      readout.textContent = text;
+      readout.title = text;
+    }
+    $('[data-check-card="seal"]', content)?.classList.toggle('is-page-seal-linked', Boolean(region));
+    $$('[data-seal-workspace-select],[data-seal-workspace-panel]', content).forEach(node => {
+      const index = Number(node.dataset.sealWorkspaceSelect ?? node.dataset.sealWorkspacePanel);
+      node.classList.toggle('is-page-seal-linked', index === region?.sealIndex);
+    });
+  }
+  function showSealRegion(detail, focusTarget) {
+    if (!detail?.original && !detail?.processed) return false;
+    previewSeal({...detail, url: detail.preferred || detail.processed || detail.original,
+      evidenceLabel: detail.preferredLabel || (detail.processed ? detail.processedLabel || '处理后' : detail.originalLabel || '印章原图')}, focusTarget);
+    return true;
+  }
+  function focusReviewImage(group, focusTarget) {
+    const activeGroup = reviewState.reviewImages?.[reviewState.reviewImageIndex]?.group;
+    if ((group === 'page' || group === 'cover') && group === activeGroup && reviewImage.restorePageView()) return;
     if (group === 'date' || group === 'requirement') {
       const detail = group === 'date' ? dateWorkspaceModel(reviewState.current || {}) : requirementWorkspaceModel(reviewState.current || {});
-      if (detail.original || detail.processed) { previewRegion({...detail, url: detail.preferred || detail.original || detail.processed, location: null, evidenceLabel: detail.preferredLabel || (detail.original ? `${detail.label}原图` : '处理后')}); return; }
+      if (detail.original || detail.processed || detail.pageUrl) {
+        previewRegion(detail, focusTarget);
+        return;
+      }
     }
     if (group === 'seal') {
       const item = reviewState.current;
@@ -178,25 +253,21 @@ export function createReview({
       const artifact = artifacts[selected];
       const detail = activeSealPreview?.id === item?.id ? activeSealPreview.detail
         : artifact ? {label: sealWorkspaceLabel(artifact, selected), ...sealWorkspaceModel(artifact)} : null;
-      if (detail?.original || detail?.processed) {
-        previewSeal({...detail, url: detail.preferred || detail.processed || detail.original,
-          evidenceLabel: detail.preferredLabel || (detail.processed ? detail.processedLabel || '处理后' : detail.originalLabel || '印章原图')});
-        return;
-      }
+      if (showSealRegion(detail, focusTarget)) return;
     }
     const index = reviewState.reviewImages.findIndex(source => source.group === group);
-    if (index >= 0) setReviewImage(index);
-    else setReviewImage(0, `没有保存${group === 'date' ? '日期' : '印章'}区域图，请在整页回单中核对。`);
+    const label = {date: '日期', seal: '印章', requirement: '签章要求'}[group];
+    setReviewImage(Math.max(0, index), index < 0 && label ? `没有保存${label}区域图，请在整页回单中核对。` : '', {focusTarget});
   }
-  function previewRegion(detail) { sealPreview.show({...detail, location: detail.location || null}); }
-  function previewSeal(detail) {
+  function previewRegion(detail, focusTarget) { sealPreview.show(detail, focusTarget); }
+  function previewSeal(detail, focusTarget) {
     activeSealPreview = {id: reviewState.current?.id, detail};
-    sealPreview.show(detail);
+    sealPreview.show(detail, focusTarget);
   }
   function focusReviewIssue(target) {
     const content = $('#review-content');
-    if (target === 'date' || target === 'seal') focusReviewImage(target);
-    const selector = ['date','seal'].includes(target) ? `[data-check-card="${target}"]` : `[data-review-panel="${target}"]`;
+    const hasRegion = target === 'date' || target === 'seal';
+    const selector = hasRegion ? `[data-check-card="${target}"]` : `[data-review-panel="${target}"]`;
     const element = $(selector, content);
     for (let parent = element; parent && parent !== content; parent = parent.parentElement) { if (parent.tagName === 'DETAILS') parent.open = true; }
     $$('[data-review-panel],[data-check-card]', content).forEach(panel => panel.classList.remove('review-focus-target'));
@@ -213,8 +284,9 @@ export function createReview({
       });
       if (element.matches('input,textarea')) element.focus({preventScroll:true});
     }
+    if (hasRegion) focusReviewImage(target, element);
   }
-  async function openReview(id, {mode = 'review', sample = false, preview = false, origin = '', browseIds = [], imageGroup = '', isCurrent, onOpened} = {}) {
+  async function openReview(id, {mode = 'review', sample = false, preview = false, origin = '', browseIds = [], sampleBrowseContext = null, imageGroup = '', afterSave = false, isCurrent, onOpened} = {}) {
     mode = sample || mode === 'view' ? 'view' : 'review';
     if (!canLeaveReview({discard:false})) {
       if (reviewState.current && document.body.dataset.activePage === 'review') reviewNavigation.restoreCurrent();
@@ -225,22 +297,37 @@ export function createReview({
     const returnContext = reviewNavigation.capture({sample, origin});
     const originHash = location.hash;
     const requestId = reviewState.reviewRequest = (reviewState.reviewRequest || 0) + 1;
-    const item = await (sample ? services.samples.get(id) : services.records.get(id));
-    if (requestId !== reviewState.reviewRequest || location.hash !== originHash || (isCurrent && !isCurrent())) return;
-    if (reviewState.reviewSaving || reviewState.reviewEditVersion !== editVersion) {
+    const canPresent = () => {
+      if (requestId !== reviewState.reviewRequest || location.hash !== originHash || (isCurrent && !isCurrent())) return false;
+      if (!reviewState.reviewSaving && reviewState.reviewEditVersion === editVersion) return true;
       if (reviewState.current) reviewNavigation.restoreCurrent();
       toast('加载期间有新的修改，已保留当前回单，请保存后再切换。', 'warning');
-      return;
+      return false;
+    };
+    const item = await (sample ? services.samples.get(id) : services.records.get(id));
+    if (!canPresent()) return;
+    let browseContext = recordBrowse;
+    if (!sample && !browseContext && (returnContext?.hash || origin) !== '#seal-center' && getRecordBrowse) {
+      try { browseContext = await getRecordBrowse(id, mode); }
+      catch (error) {
+        if (!canPresent()) return;
+        toast(`翻页列表暂时无法加载：${error.message}`, 'warning');
+      }
     }
+    if (!canPresent()) return;
     if (!sample) ensureReviewScope(item);
     reviewState.sampleView = sample;
     reviewState.current = item; reviewState.reviewDirty = false; reviewState.reviewMode = mode;
+    reviewState.sampleBrowseContext = sample ? sampleBrowseContext : null;
+    recordBrowse = sample ? null : browseContext;
     reviewNavigation.accept(returnContext);
     const replaceFocusedForm = $('#review-content').contains?.(document.activeElement);
-    renderReview(item, id, mode);
-    if (sample && (imageGroup || preview)) focusReviewImage(imageGroup || 'page');
-    sampleBrowse.setContext(sample ? browseIds : []);
+    renderReview(item, id, mode, {afterSave});
+    if (imageGroup || (sample && preview)) focusReviewImage(imageGroup || 'page');
+    sampleBrowse.setContext(sample ? browseIds : recordBrowse?.items.map(row => row.id) || []);
     reviewNavigation.enter({id, mode, sample});
+    if (!sample) reviewNavigation.trackRecord?.(id, recordBrowse);
+    else reviewNavigation.trackSample?.(id, sampleBrowseContext);
     if (replaceFocusedForm) {
       $('#review-title').setAttribute('tabindex', '-1');
       $('#review-title').focus({preventScroll: true});
@@ -273,12 +360,23 @@ export function createReview({
     ]) $$(selector, content).forEach(element => element.setAttribute('disabled', 'disabled'));
     const entry = $('[data-enter-review]', content);
     entry.textContent = reviewState.sampleView ? '重新测试' : '进入复核';
-    const filename = reviewState.current?.filename;
+    const sample = reviewState.current;
     entry.addEventListener('click', async () => {
       if (reviewState.sampleView) {
         if (reviewState.reviewDirty) return toast('请先保存标注与备注，再重新测试', 'warning');
         entry.disabled = true;
-        try { await retrySample?.(filename); } finally { entry.disabled = false; }
+        entry.textContent = '提交中…';
+        try {
+          if (await retrySample?.(sample?.filename) && reviewState.current === sample && note) {
+            note.textContent = '已加入测试队列 · 当前显示上次测试结果';
+          }
+        } finally {
+          entry.disabled = false;
+          entry.textContent = '重新测试';
+        }
+      } else if (recordBrowse?.scope) {
+        try { await startReviewScope(recordBrowse.scope, {recordId: id}); }
+        catch (error) { toast(error.message, 'danger'); }
       } else openReview(id, {mode: 'review'});
     });
   }
@@ -289,9 +387,14 @@ export function createReview({
     evidenceSource = null;
     activeSealPreview = null;
     reviewPreview.cancel();
+    reviewImage.clearLocation();
+    reviewImage.clearPageLayers();
+    pageComparisonInputs.clear();
     reviewState.current = null;
     reviewState.sampleView = false;
+    reviewState.sampleBrowseContext = null;
     sampleBrowse.clear();
+    recordBrowse = null;
     reviewState.reviewDirty = false;
     reviewState.reviewIntent = (reviewState.reviewIntent || 0) + 1;
     reviewState.reviewRequest = (reviewState.reviewRequest || 0) + 1;
@@ -316,8 +419,17 @@ export function createReview({
       if (runHistory.isOpen()) { runHistory.close(); return; }
       closeModal();
     });
-    document.addEventListener('keydown', event => {
+    document.addEventListener('keydown', async event => {
       if (document.body.dataset.activePage !== 'review' || !reviewState.current) return;
+      if (['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+          || runHistory.isOpen() || event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="slider"]')) return;
+        const dialog = event.target.closest?.('dialog');
+        if (dialog && dialog !== $('#review-dialog')) return;
+        event.preventDefault();
+        await sampleBrowse.move(event.key === 'ArrowLeft' ? -1 : 1);
+        return;
+      }
       const action = reviewKeyboardAction(event);
       if (!action) return;
       event.preventDefault();

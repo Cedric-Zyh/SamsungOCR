@@ -176,6 +176,13 @@ body[data-active-page="records"] .hero .recognition-start-group #queue-start {bo
 .dzt-settings-hint {margin:6px 8px 2px;padding-top:8px;border-top:1px solid var(--archive-soft-line);font-size:11px;line-height:1.65;color:var(--archive-muted)}
 .dzt-task-strip :is(button,summary):focus-visible,.recognition-start-menu>summary:focus-visible {outline:2px solid #947343;outline-offset:2px}
 .dzt-row-status,.dzt-request-id {color:var(--archive-muted);font-size:11px}
+.dzt-branch-statuses {display:flex;align-items:center;gap:4px 7px;flex-wrap:wrap;color:var(--archive-muted);font-size:11px;line-height:1.6}
+.dzt-branch-status {padding:1px 6px;border-radius:3px;background:#edeae3;color:#625d50}
+.dzt-branch-status[data-tone="returned"] {background:#e4ebef;color:#405d6a}
+.dzt-branch-status[data-tone="attention"] {background:#f4e6d8;color:#8b5438}
+.dzt-branch-status.dzt-result-returned {animation:dzt-result-returned .2s ease-out}
+@keyframes dzt-result-returned {from {opacity:.55;box-shadow:0 0 0 2px #7c9eab66} to {opacity:1;box-shadow:0 0 0 2px transparent}}
+@media (prefers-reduced-motion:reduce) {.dzt-branch-status.dzt-result-returned {animation:none}}
 .dzt-result-dialog {width:min(600px,calc(100vw - 32px));max-height:85vh;padding:24px;border:1px solid var(--archive-line);border-radius:8px;background:#fcfbf8;color:var(--archive-text);font-family:inherit;font-size:13px}
 .dzt-result-dialog::backdrop {background:#252e2938}
 .dzt-result-dialog header {display:flex;align-items:center;justify-content:space-between;gap:16px}
@@ -183,8 +190,5 @@ body[data-active-page="records"] .hero .recognition-start-group #queue-start {bo
 .dzt-result-fields {display:grid;grid-template-columns:100px 1fr;gap:12px 20px;margin:24px 0}
 .dzt-result-fields dt {color:var(--archive-muted)}
 .dzt-result-fields dd {margin:0;overflow-wrap:anywhere}
-.dzt-resubmit {border-top:1px solid var(--archive-soft-line);margin-top:24px;padding-top:16px}
-.dzt-resubmit summary {cursor:pointer}
-.dzt-resubmit p {font-size:12px;color:var(--archive-muted)}
 @media(max-width:720px) {.dzt-task-strip {margin:0 12px;gap:10px}.dzt-status-copy {gap:3px 10px}.dzt-task-strip #dzt-auto-note {display:none}.dzt-result-fields {grid-template-columns:80px 1fr}}
 @media(prefers-reduced-motion:reduce) {.dzt-switch,.dzt-switch::after {transition:none}}

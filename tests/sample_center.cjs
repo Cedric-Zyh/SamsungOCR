@@ -251,10 +251,15 @@ test('classification remains available for assigned samples and sends all, compa
   assert.equal($('#sample-classify').disabled,true);
 });
 
-function performanceHarness({list, run, history, openResult, images = false} = {}) {
+function performanceHarness({list, run, stop, history, openResult, images = false} = {}) {
   const nodes = new Map(), timers = new Map(), requests = [], windowEvents = new Map();
+  const scrolled = [], focused = [];
+  let cards = [], cardMarkup = '';
   let timestamp = 0, timerId = 0, pictures = [], gridWrites = 0;
-  const $ = selector => {
+  const $ = (selector, root) => {
+    if (root?.dataset.filename && selector.startsWith('[data-sample-result]')) {
+      return {focus: () => focused.push(root.dataset.filename)};
+    }
     if (!nodes.has(selector)) nodes.set(selector, {
       value:'', dataset:{}, innerHTML:'', textContent:'', scrollTop:0, open:false,
       classList:{toggle() {}, add() {}, remove() {}}, handlers:{},
@@ -276,7 +281,8 @@ function performanceHarness({list, run, history, openResult, images = false} = {
     });
   }
   const environment = {
-    Date:{now:()=>timestamp}, AbortController, document:{activeElement:null},
+    Date:{now:()=>timestamp}, AbortController, document:{activeElement:null, body:{dataset:{activePage:'samples'}}},
+    location:{hash:'#samples'},
     window:{addEventListener(name, callback) {
       if (!windowEvents.has(name)) windowEvents.set(name, []);
       windowEvents.get(name).push(callback);
@@ -286,14 +292,53 @@ function performanceHarness({list, run, history, openResult, images = false} = {
     fetch(source, {signal}) { requests.push({source, signal}); return new Promise(()=>{}); },
   };
   const center = createSampleCenter({environment,
-    ui:{$,$$:selector=>selector === '#sample-grid img[data-sample-src]' ? pictures : [],toast() {}},
-    services:{samples:{list, run, history}}, flushSettings:async()=>{}, openResult,
+    ui:{$,$$:selector=> {
+      if (selector === '#sample-grid img[data-sample-src]') return pictures;
+      if (selector !== '#sample-grid [data-filename]') return [];
+      const markup = $('#sample-grid').innerHTML;
+      if (markup !== cardMarkup) {
+        cardMarkup = markup;
+        cards = [...markup.matchAll(/data-filename="([^"]+)"/g)].map(([, filename]) => {
+          const classes = new Set();
+          return {dataset:{filename}, classList:{
+            toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); },
+            contains:name=>classes.has(name)}, scrollIntoView:()=>scrolled.push(filename)};
+        });
+      }
+      return cards;
+    },toast() {}},
+    services:{samples:{list, run, stop, history}}, flushSettings:async()=>{}, openResult,
   });
   center.initialize();
-  return {center, $, timers, requests, at:value=>{timestamp=value;},
+  return {center, $, timers, requests, environment, scrolled, focused,
+    highlighted:()=>cards.filter(card=>card.classList.contains('is-return-target')).map(card=>card.dataset.filename), at:value=>{timestamp=value;},
     runTimer:()=>{const [id, callback]=[...timers].at(-1);timers.delete(id);callback();},
     hashchange:()=>windowEvents.get('hashchange').forEach(callback=>callback()), writes:()=>gridWrites};
 }
+
+test('the sample center button stops the submitted batch and refreshes the sample list', async () => {
+  const data = performanceData('未测试');
+  let reads = 0, stopped;
+  const h = performanceHarness({
+    list: async () => { reads++; return structuredClone(data); },
+    run: async names => ({accepted:names, skipped:[], task_id:'batch'}),
+    stop: async taskId => {
+      stopped = taskId;
+      return {total:data.items.length,processed:data.items.length,cancelled:data.items.length,finished:true};
+    },
+  });
+  await h.center.load();
+  h.$('#sample-run-company').handlers.click();
+  h.$('#sample-run-scope').value = 'all';
+  h.$('#sample-run-scope').handlers.change();
+  await h.$('#sample-run-confirm').handlers.click();
+  assert.equal(h.$('#sample-stop-run').hidden, false);
+  const readsBeforeStop = reads;
+  await h.$('#sample-stop-run').handlers.click();
+  assert.equal(stopped, 'batch');
+  assert.equal(h.$('#sample-stop-run').hidden, true);
+  assert.equal(reads, readsBeforeStop + 1);
+});
 
 test('company, filtered, selected and single sample actions use the visible execution choice', async () => {
   const requests = [], data = performanceData('未测试');
@@ -306,18 +351,39 @@ test('company, filtered, selected and single sample actions use the visible exec
     h.$('#sample-execution-mode').value = mode;
     h.$('#sample-execution-menu').handlers.click({target:{closest:()=>({dataset:{sampleMode:mode}})}});
   };
+  h.$('#sample-run-company').handlers.click();
+  assert.equal(h.$('#sample-run-picker').hidden, false);
+  assert.equal(h.$('#sample-run-scope').value, '');
+  assert.equal(h.$('#sample-run-confirm').disabled, true);
+  assert.deepEqual(requests, []);
+  const pickScope = scope => {
+    h.$('#sample-run-scope').value = scope;
+    h.$('#sample-run-scope').handlers.change();
+  };
+  pickScope('all');
+  assert.equal(h.$('#sample-run-confirm').textContent, `运行全部 ${data.items.length} 张`);
   choose('local');
-  await h.$('#sample-run-company').handlers.click();
+  await h.$('#sample-run-confirm').handlers.click();
   assert.equal(requests.at(-1).mode, 'local');
   assert.equal(requests.at(-1).names.length, data.items.length);
+  h.$('#sample-search').value = 'sample-1.';
+  h.$('#sample-search').handlers.input();
   choose('qingtong');
-  await h.$('#sample-result-filters-run').handlers.click();
+  h.$('#sample-result-filters-run').handlers.click();
+  assert.equal(h.$('#sample-run-scope').value, 'filtered');
+  await h.$('#sample-run-confirm').handlers.click();
   assert.equal(requests.at(-1).mode, 'qingtong');
+  assert.deepEqual(requests.at(-1).names, ['sample-1.jpg']);
   assert.match(h.$('#sample-execution-note').textContent, /仅识别印章/);
+  h.$('#sample-search').value = '';
+  h.$('#sample-search').handlers.input();
   h.$('#sample-grid').handlers.change({target:{matches:()=>true,checked:true,
     closest:()=>({dataset:{filename:'sample-0.jpg'}})}});
   choose('danzhengtong');
-  await h.$('#sample-run-selected').handlers.click();
+  h.$('#sample-run-selected').handlers.click();
+  assert.equal(h.$('#sample-run-scope').value, 'selected');
+  assert.equal(h.$('#sample-run-confirm').textContent, '运行 1 张');
+  await h.$('#sample-run-confirm').handlers.click();
   assert.deepEqual(requests.at(-1), {names:['sample-0.jpg'],mode:'danzhengtong'});
   choose('all');
   await h.$('#sample-grid').handlers.click({target:{closest:selector=>
@@ -350,6 +416,30 @@ test('pending remote refresh cards keep the existing checks and result entry', (
   assert.doesNotMatch(html,/data-sample-result disabled/);
 });
 
+test('sample cards show each remote branch during processing and the date match after validation', () => {
+  const item = {filename: 'one.jpg', execution_mode: 'danzhengtong', status: '测试中', job_status: 'running',
+    danzhengtong: {id: 'req', pending: true, status: 'waiting', page: {status: 'completed', includes_date: true},
+      stamps: {total: 1, completed: 0, waiting: 1, prepared: true}}};
+  const pending = sampleCard(item, false);
+  assert.match(pending, /整页（含日期） 已返回/);
+  assert.match(pending, /印章 等待返回/);
+  assert.doesNotMatch(pending, /sample-date-match/);
+  const checked = sampleCard({...item, status: '已完成', job_status: 'succeeded', result_id: 1,
+    checks: {date: '匹配'}, danzhengtong: {...item.danzhengtong, pending: false}}, false);
+  assert.match(checked, /class="sample-date-match" data-match="true">日期 匹配/);
+});
+
+test('partial single-document cards identify the missing stamp and offer only its retry', () => {
+  const html = sampleCard({filename:'one.jpg',execution_mode:'danzhengtong',status:'部分完成',
+    result_id:12, checks:{date:'匹配', seal:'匹配'}, danzhengtong:{status:'failed',
+      page:{status:'completed'}, stamps:{total:3,completed:2,failed:1,timed_out:[2],retryable:true}}}, false);
+  assert.match(html,/部分完成/);
+  assert.match(html,/日期 匹配/);
+  assert.match(html,/印章 2\/3 已返回，第 2 枚超时/);
+  assert.match(html,/data-sample-dzt-retry="seal">重试印章/);
+  assert.doesNotMatch(html,/重试整页/);
+});
+
 const performanceData = status => ({items:Array.from({length:18},(_,index)=>({
   filename:`sample-${index}.jpg`,company:'甲公司',status,
 })),companies:[{name:'甲公司',count:18}]});
@@ -376,9 +466,15 @@ test('sample result and preview browsing follows the filtered library order acro
   const click = (filename, action) => h.$('#sample-grid').handlers.click({target:{closest:selector=>
     selector === '[data-filename]' ? {dataset:{filename}} : selector === action ? {} : null}});
   await click('sample-6.jpg','[data-sample-result]');
-  assert.deepEqual(opened[0],[57,{browseIds:ids}]);
+  assert.equal(opened[0][0], 57);
+  assert.deepEqual(opened[0][1].browseIds, ids);
+  assert.deepEqual(opened[0][1].sampleBrowseContext.rows,
+    [...matching, data.items.at(-1)].map(item => ({id: item.result_id, filename: item.filename})));
   await click('sample-7.jpg','[data-sample-preview]');
-  assert.deepEqual(opened[1],[16,{preview:true,browseIds:ids}]);
+  assert.equal(opened[1][0], 16);
+  assert.equal(opened[1][1].preview, true);
+  assert.deepEqual(opened[1][1].browseIds, ids);
+  assert.deepEqual(opened[1][1].sampleBrowseContext, opened[0][1].sampleBrowseContext);
   data.items.reverse();
   await h.center.load();
   assert.deepEqual(opened[0][1].browseIds,ids, 'a refreshed list must not reorder the open browsing session');
@@ -418,6 +514,30 @@ test('paging updates text immediately and an unchanged poll does not interrupt d
   assert.deepEqual(h.requests.slice(2).map(request=>request.source),[
     '/api/samples/image/sample-12.jpg?thumbnail=1','/api/samples/image/sample-13.jpg?thumbnail=1',
   ]);
+});
+
+test('jump to a numbered page validates input, preserves selections and survives a refresh while typing', async () => {
+  const h = performanceHarness({list: async () => performanceData('已完成')});
+  await h.center.load();
+  const input = h.$('#sample-page-input');
+  const enterPage = value => { input.value = value; input.handlers.input(); };
+  const submit = () => h.$('#sample-page-jump').handlers.submit({preventDefault() {}});
+  h.$('#sample-select-page').handlers.change({target: {checked: true}});
+  enterPage('3');
+  await h.center.load();
+  assert.equal(input.value, '3');
+  submit();
+  assert.equal(h.$('#sample-page-number').textContent, '3 / 3');
+  assert.match(h.$('#sample-grid').innerHTML, /sample-12.jpg/);
+  assert.match(h.$('#sample-clear-selection').textContent, /已选 6 张/);
+  for (const value of ['0', '4', '1.5', '', '1e0']) {
+    enterPage(value); submit();
+    assert.match(h.$('#sample-page-error').textContent, /1 到 3/);
+    assert.equal(h.$('#sample-page-number').textContent, '3 / 3');
+  }
+  enterPage('1'); submit();
+  assert.equal(h.$('#sample-page-error').textContent, '');
+  assert.equal(h.$('#sample-page-number').textContent, '1 / 3');
 });
 
 test('sample polling slows while idle, stays timely for active tests, and manual loads always refresh', async () => {
@@ -511,4 +631,68 @@ test('starting tests refreshes past a list request that began before submission'
   assert.match(h.$('#sample-grid').innerHTML,/正在识别/);
   h.at(2000); await h.center.poll();
   assert.equal(calls,4);
+});
+
+async function sampleReturnHarness() {
+  let data = {items: Array.from({length: 15}, (_, i) => ({filename:`item-${i}.jpg`,
+    result_id: i + 1, status:'已完成',company:'甲公司',requirement_key:'甲章'})),
+    companies:[{name:'甲公司',count:15}],requirement_groups:{'甲公司':[{key:'甲章',name:'甲章',count:15}]}};
+  const opened = [];
+  const h = performanceHarness({list:async()=>data,openResult:async(...args)=>opened.push(args)});
+  await h.center.load();
+  h.$('#sample-company-list').handlers.click({target:{closest:()=>({dataset:{company:'甲公司',requirement:'甲章'}})}});
+  h.$('#sample-search').value = 'item-'; h.$('#sample-search').handlers.input();
+  await h.$('#sample-grid').handlers.click({target:{closest:selector=>selector === '[data-filename]'
+    ? {dataset:{filename:'item-0.jpg'}} : selector === '[data-sample-result]' ? {} : null}});
+  const context = opened[0][1].sampleBrowseContext;
+  return {...h, context, setData: value=>{data=value;}, getData:()=>data};
+}
+
+test('sample return restores the last viewed page and highlights and focuses its card without changing scope', async () => {
+  const h = await sampleReturnHarness();
+  await h.center.restoreBrowsePosition({filename:'item-8.jpg',offset:8,filterKey:h.context.filterKey});
+  assert.equal(h.$('#sample-page-number').textContent,'2 / 3');
+  assert.equal(h.$('#sample-company-title').textContent,'甲公司');
+  assert.equal(h.$('#sample-requirement-title').textContent,'甲章');
+  assert.equal(h.$('#sample-search').value,'item-');
+  assert.deepEqual(h.highlighted(),['item-8.jpg']);
+  assert.deepEqual(h.scrolled,['item-8.jpg']);
+  assert.deepEqual(h.focused,['item-8.jpg']);
+  await h.center.load();
+  assert.deepEqual(h.highlighted(),['item-8.jpg']);
+  assert.deepEqual(h.focused,['item-8.jpg'],'polling must not refocus the card');
+});
+
+test('sample return follows filename after retesting and uses the nearest row when the last sample disappears', async () => {
+  const h = await sampleReturnHarness();
+  h.setData({...h.getData(),items:h.getData().items.map(item=>item.filename==='item-8.jpg' ? {...item,result_id:999} : item)});
+  await h.center.restoreBrowsePosition({filename:'item-8.jpg',offset:8,filterKey:h.context.filterKey});
+  assert.deepEqual(h.highlighted(),['item-8.jpg']);
+  h.setData({...h.getData(),items:h.getData().items.filter(item=>item.filename!=='item-8.jpg')});
+  await h.center.restoreBrowsePosition({filename:'item-8.jpg',offset:8,filterKey:h.context.filterKey});
+  assert.equal(h.$('#sample-page-number').textContent,'2 / 3');
+  assert.deepEqual(h.highlighted(),['item-9.jpg']);
+});
+
+test('sample return locates immediately, and a late refresh cannot override new navigation', async () => {
+  for (const change of ['filter','page','viewer']) {
+    const h = await sampleReturnHarness();
+    let resolve;
+    const data = h.getData();
+    h.setData(null);
+    // Share a pending directory read with the close operation.
+    const pending = new Promise(done=>{resolve=done;});
+    h.setData(pending);
+    const returning = h.center.restoreBrowsePosition({filename:'item-8.jpg',offset:8,filterKey:h.context.filterKey});
+    assert.equal(h.$('#sample-page-number').textContent,'2 / 3');
+    assert.deepEqual(h.scrolled,['item-8.jpg']);
+    assert.deepEqual(h.focused,['item-8.jpg']);
+    if (change==='filter') { h.$('#sample-search').value='item-1'; h.$('#sample-search').handlers.input(); }
+    if (change==='page') h.$('#sample-prev').handlers.click();
+    if (change==='viewer') { h.environment.location.hash='#sample-view/2'; h.environment.document.body.dataset.activePage='review'; }
+    resolve(data); await returning;
+    assert.deepEqual(h.scrolled,['item-8.jpg']);
+    assert.deepEqual(h.focused,['item-8.jpg']);
+    if (change==='page') assert.equal(h.$('#sample-page-number').textContent,'1 / 3');
+  }
 });

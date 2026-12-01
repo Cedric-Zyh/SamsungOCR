@@ -23,7 +23,8 @@ const interval = span => {
 function remoteLane(call) {
   if (call.request_scope === 'page') return 'danzhengtong_page';
   if (call.request_scope === 'seal') return 'danzhengtong_seal';
-  const action = typeof call.action === 'string' ? call.action : '', page = action.includes('整页'), seal = action.includes('印章');
+  const action = typeof call.action === 'string' ? call.action : '';
+  const page = action.includes('整页') || action.includes('签收区日期'), seal = action.includes('印章');
   return page && !seal ? 'danzhengtong_page' : seal && !page ? 'danzhengtong_seal' : 'danzhengtong';
 }
 

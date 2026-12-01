@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {summarizeCells, filterStatistics, statisticsCell, statisticsDistribution} = require('../static/modules/samples/statistics.mjs');
 const {createApiClients} = require('../static/modules/core/api.mjs');
 const {createSampleStatistics} = require('../static/modules/samples/statistics.mjs');
+const {statisticsSummary} = require('../static/modules/samples/statistics_view.mjs');
 
 const cell = (state, decision = '') => ({state, decision, value:'章'});
 const row = (company, template, ocr, local) => ({company, date:cell('正确'),
@@ -27,6 +28,26 @@ test('disagreement compares decisions instead of correctness or unavailable chan
   assert.deepEqual(filterStatistics(rows,{filter:'errors',company:'甲'}), [rows[0],rows[2]]);
   assert.deepEqual(filterStatistics(rows,{filter:'missing'}), [rows[1]]);
   assert.deepEqual(filterStatistics(rows,{tab:'date',filter:'errors'}), []);
+});
+
+test('date execution failures in the header and detail filter use date results', () => {
+  const sealTimeout = {job_status:'failed', date:cell('正确'), dates:{danzhengtong:cell('正确')}};
+  const dateTimeout = {job_status:'succeeded', date:cell('正确'), dates:{danzhengtong:cell('失败')}};
+  const rows = [sealTimeout, dateTimeout];
+
+  assert.doesNotMatch(statisticsSummary([sealTimeout], 'date'), /日期执行失败/);
+  assert.match(statisticsSummary(rows, 'date'), /日期执行失败 1/);
+  assert.deepEqual(filterStatistics(rows, {tab:'date', filter:'failed', channel:'date:danzhengtong'}), [dateTimeout]);
+});
+
+test('seal failures are counted and filtered by method even when the sample job succeeded', () => {
+  const sealTimeout = {job_status:'succeeded', seals:{'local:paddle_v6':cell('正确'), danzhengtong:cell('失败')}};
+  const pageTimeout = {job_status:'failed', seals:{'local:paddle_v6':cell('正确'), danzhengtong:cell('正确')}};
+  const rows = [sealTimeout, pageTimeout];
+
+  assert.match(statisticsSummary(rows, 'seal'), /印章执行失败 1/);
+  assert.deepEqual(filterStatistics(rows, {filter:'failed', channel:'local:paddle_v6'}), []);
+  assert.deepEqual(filterStatistics(rows, {filter:'failed', channel:'danzhengtong'}), [sealTimeout]);
 });
 
 test('cell text and error details are escaped', () => {
@@ -314,7 +335,7 @@ test('scope explains latest tests, separates batch selection and drill-down expo
   const {$,controller,exports,requests,sections} = statisticsHarness([item]);
   await controller.show({company:'',companies:[{name:'甲'}]});
   assert.equal($('#sample-statistics-batch-label').hidden,true);
-  assert.match($('#sample-statistics-scope-note').textContent,/不会为某一路单独补取旧结果/);
+  assert.match($('#sample-statistics-scope-note').textContent,/每张样单统计最近保存的结果/);
   assert.match($('#sample-statistics-batch').innerHTML,/optgroup label="单张样单测试"/);
   $('#sample-statistics-scope-mode').handlers.change({target:{value:'batch'}});
   await new Promise(resolve=>setImmediate(resolve));

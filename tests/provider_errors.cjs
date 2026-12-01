@@ -58,7 +58,7 @@ test('provider timeouts and connection errors are failures with a retry action',
     const controller = createRecords({environment: {}, ui: ui(), recordsState: {selected: new Set()}, ReceiptWorkbench: workbench});
     const markup = controller.recordRow(timedOut);
     assert.match(markup, /class="pill danger">识别失败<\/span>/);
-    assert.match(markup, /data-retry-row="2841">重试<\/button>/);
+    assert.match(markup, /data-record-retry-menu="2841"[^>]*>重试/);
     assert.doesNotMatch(markup, /data-open-review="2841">复核<\/button>/);
   }
 });

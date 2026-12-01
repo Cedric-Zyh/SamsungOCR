@@ -2,6 +2,7 @@
 import {filenameParts, statusPill, escapeHtml} from '../core/ui.mjs';
 import {dateAuditText, sealEvidenceMarkup} from './review_provider_evidence.mjs';
 import {syncSampleDate} from './sample_annotations.mjs';
+import {reviewPageSources} from './page_location.mjs';
 
 export function createReviewView({ui, reviewState, ReceiptWorkbench, fieldSchema, fieldEditor,
   renderProductTable, setupDateConfirmation, setupSealConfirmation, setupSignatureConfirmation,
@@ -9,7 +10,7 @@ export function createReviewView({ui, reviewState, ReceiptWorkbench, fieldSchema
   renderArtifacts, canLeaveReview, retryOne, submitReview, saveSampleAnnotations, setReviewDirty, syncReviewReadiness, renderStandard,
   returnPresentation}) {
   const {$, $$} = ui;
-  return function renderReview(item, id, mode) {
+  return function renderReview(item, id, mode, {afterSave = false} = {}) {
     $('#review-empty').classList.add('hidden'); $('#review-modal').classList.remove('hidden');
     $('#review-dialog').dataset.reviewMode = mode;
     $('#review-dialog-title').textContent = reviewState.sampleView ? '查看样单' : mode === 'view' ? '查看回单' : '人工复核';
@@ -19,13 +20,17 @@ export function createReviewView({ui, reviewState, ReceiptWorkbench, fieldSchema
     $('#toggle-review-queue').classList.toggle('hidden', mode === 'view');
     $('#review-session-progress').classList.toggle('hidden', mode === 'view');
     $('.review-workspace').classList.toggle('view-mode', mode === 'view');
+    const content = $('#review-content');
+    content.classList.toggle('review-after-save', afterSave);
+    content.replaceChildren($('#review-template').content.cloneNode(true));
     $('#review-title').textContent = item.fields?.['客户订单号'] || item.internal_fields?.['客户订单号']
       || filenameParts(item.filename).name;
     $('#review-title').title = item.filename;
     $('#review-subtitle').textContent = [item.fields?.['客户名称'], item.document_type?.label, item.page_group?.page_count > 1 ? `共 ${item.page_group.page_count} 页` : ''].filter(Boolean).join(' · ');
-    $('[data-save-state]').textContent = ''; $('[data-save-state]').classList.remove('unsaved');
-    const content = $('#review-content');
-    content.replaceChildren($('#review-template').content.cloneNode(true));
+    const saveState = $('[data-save-state]');
+    saveState.textContent = afterSave ? '上一张已保存 ✓' : '';
+    saveState.classList.remove('unsaved');
+    saveState.classList.toggle('saved', afterSave);
     $('[name=result_id]', content).value = id;
     const issues = ReceiptWorkbench.issues(item);
     const renderFields = (selector, names) => { $(selector, content).innerHTML = names.map(name => fieldEditor(name, item.fields?.[name] || '', item.field_metadata?.[name])).join(''); };
@@ -33,9 +38,6 @@ export function createReviewView({ui, reviewState, ReceiptWorkbench, fieldSchema
     renderFields('[data-handwritten-fields]', fieldSchema.handwritten);
     renderProductTable(item.product_table, content);
     $('[data-product-count]', content).textContent = item.product_table?.status === '未执行' ? '未开启识别' : `${item.product_table?.rows?.length || 0} 行`;
-    $('[data-date-comparison]', content).innerHTML = `<span>要求到货 <b>${escapeHtml(item.fields?.['要求到货'] || item.date_check?.required || '未提供')}</b></span>`;
-    $('[data-date-result]', content).innerHTML = `<span>识别到的签收日期</span><b>${escapeHtml(item.date_check?.actual_display || item.date_check?.actual || '未识别')}</b>`;
-    $('[data-seal-comparison]', content).innerHTML = `<span>签章要求 <b>${escapeHtml(item.fields?.['签章要求'] || '未提供')}</b></span>`;
     $('[data-seal-result]', content).textContent = item.seal_check?.message || '';
     for (const key of ['date', 'seal', 'signature']) {
       const status = ReceiptWorkbench.checkStatus(item, key);
@@ -71,12 +73,13 @@ export function createReviewView({ui, reviewState, ReceiptWorkbench, fieldSchema
       $('[data-save-sample]', content)?.remove?.();
     }
     applyReviewMode(mode, id, content);
-    reviewState.reviewImages = ReceiptWorkbench.imageSources(item);
+    reviewState.reviewImages = reviewPageSources(item, ReceiptWorkbench.imageSources(item));
     $$('[data-image-source-group]', content).forEach(button => {
       button.addEventListener('click', () => focusReviewImage(button.dataset.imageSourceGroup));
     });
     reviewImage.attach(content);
     reviewPreview.attach(content, {
+      afterSave,
       retry: () => setReviewImage(reviewState.reviewImageIndex, '', {retry: true}),
       fallback: () => focusReviewImage('page'),
     });

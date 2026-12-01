@@ -7,12 +7,16 @@ import threading
 from ..runtime.progress import progress_reporting
 
 
+class JobCancelled(BaseException):
+    """Leave a stopped job through provider handlers that catch recognition errors."""
+
+
 class ProcessLock:
     def __init__(self, path):
         self.path = Path(path)
         self.handle = None
 
-    def acquire(self):
+    def acquire(self, *, blocking=False):
         handle = self.path.open('a+b')
         try:
             if os.name == 'nt':
@@ -21,10 +25,12 @@ class ProcessLock:
                     handle.write(b'0')
                     handle.flush()
                 handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
+                msvcrt.locking(handle.fileno(), mode, 1)
             else:
                 import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+                fcntl.flock(handle.fileno(), flags)
         except OSError:
             handle.close()
             return False
@@ -107,6 +113,8 @@ class JobWorker:
                     with progress_reporting(lambda event, claimed=job: self.store.update_progress(claimed, event),
                                             paused=self.store.is_paused):
                         result, preview = self.execute(job)
+                except JobCancelled:
+                    continue
                 except Exception as exc:
                     self.logger.exception('Queued receipt recognition failed')
                     error = str(exc) or type(exc).__name__

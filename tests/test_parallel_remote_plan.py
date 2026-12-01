@@ -12,6 +12,7 @@ import requests
 from receipt_ocr import danzhengtong as dzt
 from receipt_ocr import danzhengtong_seal as dzt_seal
 from receipt_ocr.application import plans
+from receipt_ocr.application.context import DocumentContext
 from receipt_ocr.domain.stages import STAGES
 from receipt_ocr.recognition.seal.providers.api import SealApiClient
 from receipt_ocr.runtime.calls import capture_recognition_calls, recognition_call
@@ -167,16 +168,24 @@ def test_prefetch_exception_is_reported_once_without_repeating_upload(source):
     assert results['seal'][0]['error'] == 'remote worker failed'
 
 
-@pytest.mark.parametrize('page_fails', [False, True])
-def test_dzt_page_and_seal_fetch_overlap_routing_but_compare_on_main_thread(source, tmp_path, monkeypatch, page_fails):
+@pytest.mark.parametrize('page_fails,red_only', [(False, False), (True, False), (False, True)])
+def test_dzt_page_and_seal_fetch_overlap_routing_but_compare_on_main_thread(
+        source, tmp_path, monkeypatch, page_fails, red_only):
     main_thread = get_ident()
     page_started, seal_started, local_started = Event(), Event(), Event()
     fetches, comparisons, artifact_paths = [], [], []
     ctx = context(source)
+    original = Image.new('RGB', (100, 70), (40, 80, 210))
+    original.save(source)
+    ctx.printed_page_input = DocumentContext(source, danzhengtong_red_only=red_only).printed_page_input
 
     class Client:
         def recognize(self, path, *, file_name):
-            assert get_ident() != main_thread and path == source
+            assert get_ident() != main_thread and path != source and file_name == 'receipt.png'
+            with Image.open(path) as image:
+                assert image.size == (100, 70)
+                assert image.mode == ('RGB' if red_only else 'L')
+                assert image.getpixel((50, 35)) == ((40, 80, 210) if red_only else 255)
             fetches.append('page')
             page_started.set()
             assert seal_started.wait(2) and local_started.wait(2)

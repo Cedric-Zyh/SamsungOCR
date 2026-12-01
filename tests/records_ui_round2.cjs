@@ -101,6 +101,39 @@ test('empty records disable review and hide pagination until records return', as
   assert.equal(h.$('#records-page-next').disabled, false);
 });
 
+test('status tabs keep counts while switching results within the same filter scope', async () => {
+  const h = harness();
+  const allCount = node(), reviewCount = node(), reviewTab = node();
+  allCount.dataset.statusCount = '';
+  reviewCount.dataset.statusCount = reviewTab.dataset.filter = '需人工复核';
+  h.collections.set('[data-status-count]', [allCount, reviewCount]);
+  h.collections.set('[data-filter]', [reviewTab]);
+  h.fields.import_date.value = '2026-12-01';
+  h.respond(async () => ({...page([row(1), row(2)]), status_counts: {'': 2, '需人工复核': 1}}));
+  await h.controller.loadRecords();
+
+  let finish;
+  h.respond(() => new Promise(resolve => { finish = resolve; }));
+  h.fields.overall.value = '需人工复核';
+  const switching = h.controller.loadRecords();
+  assert.equal(reviewTab.attributes['aria-pressed'], 'true');
+  assert.equal(allCount.textContent, '2');
+  assert.equal(reviewCount.textContent, '1');
+  assert.equal(h.$('#records-body').attributes['aria-busy'], 'true');
+  finish({...page([row(2)]), status_counts: {'': 2, '需人工复核': 1}});
+  await switching;
+  assert.equal(h.$('#records-body').attributes['aria-busy'], undefined);
+  assert.equal(h.$('#record-count').textContent, '共 1 张');
+
+  h.fields.import_date.value = '2026-11-30';
+  const changingDate = h.controller.loadRecords();
+  assert.equal(allCount.textContent, '—');
+  assert.equal(reviewCount.textContent, '—');
+  finish({...page([]), status_counts: {'': 0, '需人工复核': 0}});
+  await changingDate;
+  assert.equal(allCount.textContent, '0');
+});
+
 test('a failed foreground query clears stale counts and offers an escaped in-place retry', async () => {
   const h = harness();
   h.respond(async () => page([row(1)], 300)); await h.controller.loadRecords();
@@ -464,4 +497,62 @@ test('bulk retry of ordinary numeric result IDs retains confirmation and retry b
   assert.deepEqual(h.requests[0].options.json.ids, [11, 12]);
   assert.deepEqual(h.shownTasks, [h.task]);
   assert.equal(h.$('#bulk-retry').disabled, false);
+});
+
+test('closing receipt browsing restores the latest matching page and preserves every filter', async () => {
+  const h = harness({storedSize: '25'});
+  h.environment.document.body = {dataset: {activePage: 'records'}};
+  const target = h.$('[data-open-review="7"]'), returnedRow = h.$('#returned-row');
+  let focused = false, scrolled = false;
+  target.closest = () => returnedRow;
+  target.focus = () => { focused = true; };
+  returnedRow.scrollIntoView = () => { scrolled = true; };
+  h.fields.import_date.value = '2026-11-17'; h.fields.customer.value = '当前客户';
+  h.fields.overall.value = '需人工复核';
+  await h.controller.loadRecords();
+  h.respond(async url => {
+    const params = new URL(url, 'http://local').searchParams;
+    assert.equal(params.get('customer'), '当前客户');
+    assert.equal(params.get('overall'), '需人工复核');
+    if (params.get('navigation') === '1') return {items: [{id: 7, offset: 51}], total: 80};
+    return page([row(8), row(7)], 80, Number(params.get('page')), 25);
+  });
+  await h.controller.loadRecords({anchor: {id: 7, offset: 25, filterKey: h.recordsState.recordFilterKey}});
+  assert.equal(h.recordsState.recordPage, 3);
+  assert(focused && scrolled);
+  assert(returnedRow.classList.contains('record-return-target'));
+  assert.equal(h.fields.overall.value, '需人工复核');
+});
+
+test('a reviewed receipt leaving the filter returns near its old position and changed filters ignore old anchors', async () => {
+  const h = harness({storedSize: '25'});
+  h.environment.document.body = {dataset: {activePage: 'review'}};
+  await h.controller.loadRecords();
+  const filterKey = h.recordsState.recordFilterKey;
+  h.respond(async url => {
+    const params = new URL(url, 'http://local').searchParams;
+    if (params.get('navigation')) return {items: [{id: 9, offset: 24}], total: 25};
+    return page([row(9)], 25, Number(params.get('page')), 25);
+  });
+  await h.controller.loadRecords({anchor: {id: 7, offset: 26, filterKey}});
+  assert.equal(h.recordsState.recordPage, 1);
+  assert.equal(h.recordsState.records[0].id, 9);
+  h.fields.customer.value = '新的筛选';
+  const before = h.requests.length;
+  await h.controller.loadRecords({anchor: {id: 7, offset: 26, filterKey}});
+  assert.equal(h.requests.length - before, 1);
+  assert.equal(h.recordsState.recordPage, 1);
+});
+
+test('returning to pending review reports a confirmed removal and does not highlight the neighboring row', async () => {
+  const h = harness({storedSize: '25'});
+  h.environment.document.body = {dataset: {activePage: 'records'}};
+  h.fields.overall.value = '需人工复核';
+  await h.controller.loadRecords();
+  const neighbor = h.$('tr:nth-child(1)');
+  h.respond(async url => new URL(url, 'http://local').searchParams.get('navigation')
+    ? {items: [{id: 9, offset: 0}], total: 1} : page([row(9)], 1, 1, 25));
+  await h.controller.loadRecords({anchor: {id: 7, offset: 0, filterKey: h.recordsState.recordFilterKey, reviewStatus: '确认通过'}});
+  assert.equal(h.notices.at(-1), '已通过，移出待复核');
+  assert.equal(neighbor.classList.contains('record-return-target'), false);
 });

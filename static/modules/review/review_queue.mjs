@@ -103,20 +103,22 @@ export function createReviewQueue({
     return result;
   }
 
-  async function openNextReview(result, currentId, intent = reviewState.reviewIntent || 0, originHash = location.hash) {
+  async function openNextReview(result, currentId, intent = reviewState.reviewIntent || 0, originHash = location.hash, {afterSave = false} = {}) {
+    const canAdvance = () => (reviewState.reviewIntent || 0) === intent && location.hash === originHash
+      && (!afterSave || (!reviewState.reviewDirty && !reviewState.reviewSaving));
     const visited = new Set();
     while (result && !visited.has(result.page)) {
-      if ((reviewState.reviewIntent || 0) !== intent || location.hash !== originHash) return;
+      if (!canAdvance()) return;
       const skipped = new Set([...reviewState.reviewDeferred, ...(reviewState.reviewProcessed || [])]);
       const next = ReceiptWorkbench.nextReview(result.items, currentId, skipped);
-      if (next) return openReview(next.id);
+      if (next) return openReview(next.id, {afterSave});
       visited.add(result.page);
       const pages = Math.max(1, Math.ceil(result.total / result.page_size));
       const nextPage = result.page < pages ? result.page + 1 : 1;
       if (visited.has(nextPage)) break;
       result = await loadReviewQueue(false, {page:nextPage});
     }
-    if (result && (reviewState.reviewIntent || 0) === intent && location.hash === originHash) {
+    if (result && canAdvance()) {
       showReviewEmpty(); reviewNavigation.empty(); renderReviewProgress();
     }
   }
@@ -124,7 +126,7 @@ export function createReviewQueue({
   async function continueReview() {
     const old = reviewState.current?.id, intent = reviewState.reviewIntent || 0, originHash = location.hash;
     const result = await loadReviewQueue(false);
-    if (result) await openNextReview(result, old, intent, originHash);
+    if (result) await openNextReview(result, old, intent, originHash, {afterSave: true});
   }
 
   async function startReviewScope(scope, {recordId} = {}) {

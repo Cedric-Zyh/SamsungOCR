@@ -7,6 +7,7 @@ import json
 from copy import deepcopy
 
 from receipt_ocr.domain.parsing.parsing_dates import parse_date
+from receipt_ocr.domain.sample_date_annotation import confirmed_sample_date
 from receipt_ocr.domain.sample_seal_decision import (
     SAMPLE_SEAL_DECISIONS, sample_seal_decision, sample_warehouse_code_adjustment,
 )
@@ -137,6 +138,51 @@ def _list_projection_sql():
 
 
 LIST_RESULT_SQL = _list_projection_sql()
+# Prefer the latest saved result for evaluation. In the list, an active job
+# takes priority for its progress and can display the latest committed result.
+CURRENT_SAMPLE_JOB_ROW_SQL = """MAX(CASE WHEN saved.id IS NOT NULL THEN candidate.rowid END)"""
+_ACTIVE_SAMPLE_JOB_ROW_SQL = """MAX(CASE WHEN candidate.status IN
+    ('awaiting_upload','queued','running') THEN candidate.rowid END)"""
+_UNSAVED_SAMPLE_JOB_ROW_SQL = """MAX(CASE WHEN candidate.status<>'cancelled'
+    AND candidate.result_id IS NULL THEN candidate.rowid END)"""
+
+
+def sample_job_rows_sql(*, show_progress=False):
+    rows = [CURRENT_SAMPLE_JOB_ROW_SQL, _UNSAVED_SAMPLE_JOB_ROW_SQL]
+    if show_progress:
+        rows.insert(0, _ACTIVE_SAMPLE_JOB_ROW_SQL)
+    return f"""SELECT COALESCE({', '.join(rows)})
+        FROM recognition_jobs candidate
+        LEFT JOIN results saved ON saved.id=candidate.result_id AND saved.deleted_at=''
+        GROUP BY candidate.filename"""
+
+
+def is_current_sample_result(con, result_id):
+    return con.execute(f"""SELECT 1 FROM recognition_jobs j
+        WHERE j.result_id=? AND j.rowid IN ({sample_job_rows_sql()})""", (result_id,)).fetchone() is not None
+
+
+def sample_recognition_config(options, result):
+    saved = result.get('recognition_config')
+    if isinstance(saved, dict) and saved:
+        return saved
+    planned = options.get('recognition_config')
+    return planned if isinstance(planned, dict) else saved if isinstance(saved, dict) else None
+
+
+# An active job still displays the latest saved result for the sample.
+DISPLAY_RESULT_ID_SQL = """COALESCE(j.result_id, CASE
+    WHEN j.status IN ('awaiting_upload','queued','running') THEN CASE
+        WHEN json_extract(j.payload_json,'$._sample_execution_mode') IN ('local','qingtong')
+        THEN json_extract(j.payload_json,'$._sample_waiting_result_id')
+        ELSE (
+            SELECT prior.result_id FROM recognition_jobs prior
+            JOIN results saved ON saved.id=prior.result_id AND saved.deleted_at=''
+            WHERE prior.filename=j.filename AND prior.rowid<j.rowid
+            ORDER BY prior.rowid DESC LIMIT 1
+        )
+    END
+    END)"""
 
 
 def _restore_projection(values, fields):
@@ -178,8 +224,7 @@ def _present(check):
 
 
 def _accuracy(truth, kind, state, value):
-    expected = (("" if truth.get('date_present') is False else truth.get('actual_date')) if kind == 'date'
-                else truth.get('seal_should_match'))
+    expected = confirmed_sample_date(truth) if kind == 'date' else truth.get('seal_should_match')
     annotated = expected is not None if kind == 'date' else isinstance(expected, bool)
     if not annotated:
         return '待标注'
@@ -225,14 +270,11 @@ def sample_result_filters(job, truth, *, result=None):
     """Use only this job's evidence, including each provider's own verdict."""
     if result is None:
         result = json.loads(job.get('filter_result') or '{}')
+    if job.get('retained_waiting'):
+        job = {**job, 'status': 'succeeded'}
     options = json.loads(job.get('payload_json') or '{}')
     options = options.get('sample_options') or options
-    config = options.get('recognition_config')
-    if options.get('_preserve_provider_results') and isinstance(result.get('recognition_config'), dict):
-        config = result['recognition_config']
-    if not isinstance(config, dict):
-        config = result.get('recognition_config')
-    config = config if isinstance(config, dict) else None
+    config = sample_recognition_config(options, result)
     primary = result.get('seal_check') or {}
     date_check = result.get('date_check') or {}
     variants = {v.get('method'): v for v in (result.get('recognition_variants') or {}).get('seal') or []}
@@ -388,10 +430,12 @@ def project_sample_seal_result(result):
     combined = filters['seals']['combined']
     if combined['state'] in SAMPLE_SEAL_DECISIONS:
         message = messages[combined['state']]
-        if (combined['source_key'] == 'combined' and combined['state'] == '不匹配'
-                and primary.get('status') == '不匹配'
-                and primary.get('comparison_policy') == 'manual_standard_text_and_shape'):
-            message = primary.get('message') or message
+        if primary.get('comparison_policy') == 'manual_standard_text_and_shape':
+            if combined['source_key'] == 'combined' and combined['state'] in {'匹配', '不匹配'}:
+                message = primary.get('message') or message
+            elif (combined['state'] == '部分匹配'
+                    and compare_seal_text_strict(requirement, [combined['value']])['status'] == '匹配'):
+                message = '文字匹配，标准章核验待确认'
         if combined['source_key'] != 'combined':
             selected = _seal_display_source(result, combined['source_key'])
             for key in ('score', 'confidence', 'requirement_coverage', 'company_score',

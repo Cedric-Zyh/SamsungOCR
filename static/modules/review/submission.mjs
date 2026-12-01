@@ -54,9 +54,11 @@ export function createReviewSubmission({ui, reviewState, services, currentReadin
     const id = reviewState.current.id;
     reviewState.reviewRequest = (reviewState.reviewRequest || 0) + 1;
     const controls = $$('button,input,textarea,select', form).map(el => [el, el.disabled]);
+    const saveState = $('[data-save-state]');
     reviewState.reviewSaving = true; controls.forEach(([el]) => el.disabled = true);
     syncReviewReadiness();
-    $('[data-save-state]').textContent = '正在保存…';
+    saveState.textContent = '正在保存…';
+    saveState.classList.remove('saved');
     let saved = false;
     try {
       reviewState.current = await (services.records.review(id, payload));
@@ -65,14 +67,16 @@ export function createReviewSubmission({ui, reviewState, services, currentReadin
       toast(reviewState.current.ground_truth_saved ? '复核与样单标注已保存' : '复核结果已保存');
     } catch (error) {
       const conflict = error.code === 'review_revision_conflict';
-      $('[data-save-state]').textContent = conflict ? '记录已更新，当前编辑已保留' : '保存失败，修改已保留';
+      saveState.textContent = conflict ? '记录已更新，当前编辑已保留' : '保存失败，修改已保留';
       toast(conflict ? `${error.message}。当前编辑已保留，请重新打开回单后核对。` : error.message, 'danger');
     } finally {
       reviewState.reviewSaving = false; controls.forEach(([el, disabled]) => el.disabled = disabled);
       syncReviewReadiness();
     }
     if (saved) {
-      $('[data-save-state]').textContent = '已保存'; $('[data-save-state]').classList.remove('unsaved');
+      saveState.textContent = '已保存 ✓';
+      saveState.classList.remove('unsaved');
+      saveState.classList.add('saved');
       await continueReview().catch(error => toast(`已保存，下一张加载失败：${error.message}`, 'danger'));
       refreshVisibleResults().catch(() => toast('已保存，列表暂未刷新，可稍后刷新查看'));
     }

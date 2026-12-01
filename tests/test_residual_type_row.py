@@ -4,7 +4,8 @@ import cv2
 import numpy as np
 import pytest
 
-from receipt_ocr.recognition.seal.preprocess import residual_type_row
+from receipt_ocr.imaging.contracts import SealRegion
+from receipt_ocr.recognition.seal.preprocess import inputs, residual_type_row
 
 
 def _sample(tmp_path, monkeypatch, *, merged=False, color="red", star_bridge=False):
@@ -59,6 +60,41 @@ def test_joined_row_does_not_need_one_component_per_ocr_character(tmp_path, monk
     np.testing.assert_array_equal(cv2.imread(str(mask), 0) > 0, np.any(actual != image, axis=2))
     np.testing.assert_array_equal(cv2.imread(str(source)), image)
     assert result[1]["method"] == "verified_residual_row_glyphs"
+
+
+def test_oval_ring_input_recovers_joined_type_row_before_masking_number(tmp_path, monkeypatch):
+    source, _, _, image, positions, guide, args = _sample(
+        tmp_path, monkeypatch, merged=True, color="blue")
+    image[470:490, 290:310] = (250, 20, 20)
+    assert cv2.imwrite(str(source), image)
+    monkeypatch.setattr(residual_type_row, "_row_geometry", lambda *args: guide)
+    monkeypatch.setattr(inputs, "OcrReader", lambda: SimpleNamespace(
+        detect_boxes=lambda *args, **kwargs: [],
+        read_line=lambda *args, **kwargs: [SimpleNamespace(text="(9)", confidence=.99)],
+    ))
+    monkeypatch.setattr(inputs, "prepare_number_input", lambda *args, **kwargs: {
+        "status": "detected", "text": "(9)", "confidence": .99, "box": [288, 468, 312, 492],
+    })
+    orientation = {
+        **args["orientation"], "oriented_type_row_polygons": args["polygons"],
+        "oriented_type_row_exact_box": [120, 380, 490, 455],
+    }
+    builder = inputs._InputArtifacts(tmp_path / "artifacts", 0, "/files/test", "blue")
+    oriented = inputs._OrientedSeal(source, orientation, None, False)
+    ring = inputs._RingInputs(
+        orientation["oriented_type_row_exact_box"], builder.path("center"),
+        builder.path("ring-input"), builder.path("ring"),
+    )
+    region = SealRegion(0, 0, 1, 1, "blue", "收货客户章", 0)
+    inputs._prepare_ring_mask(builder, region, source, "ellipse", "paddle_v6", oriented, ring, [])
+
+    assert builder.artifact["ring_input_mask_method"] == "verified_residual_row_glyphs"
+    assert builder.artifact["ring_number_mask"]["status"] == "applied"
+    actual = cv2.imread(str(ring.ring_input))
+    for x in positions:
+        assert np.all(actual[390:443, x:x + 42] == 255)
+    assert np.all(actual[470:490, 290:310] == 255)
+    np.testing.assert_array_equal(actual[395:445, 90:112], image[395:445, 90:112])
 
 
 def test_star_tip_is_not_used_as_top_of_verified_text_row(tmp_path, monkeypatch):

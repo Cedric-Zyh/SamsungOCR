@@ -6,7 +6,9 @@ from receipt_ocr.domain.fields.schema import derive_signature_check
 from receipt_ocr.domain.seal_standards import requirement_key
 from .listing_cache import SampleCatalogCache, SampleListingCache
 from .requirement_groups import group_name
-from .result_filters import LIST_RESULT_SQL, SEAL_SOURCES, RECOGNITION_SOURCES, decode_list_result, sample_result_filters
+from .remote_status import sample_remote_status
+from .result_filters import (DISPLAY_RESULT_ID_SQL, LIST_RESULT_SQL, SEAL_SOURCES, RECOGNITION_SOURCES,
+                             decode_list_result, sample_job_rows_sql, sample_result_filters)
 
 
 class SampleListing:
@@ -39,14 +41,15 @@ class SampleListing:
         with self.database.connect() as con:
             con.execute('BEGIN')
             jobs = {row["filename"]: dict(row) for row in con.execute(f"""
-                SELECT j.id,j.task_id,j.filename,j.status,j.result_id,j.error_message,j.created_at,j.finished_at,j.payload_json,
+                SELECT j.id,j.task_id,j.filename,j.status,r.id AS result_id,j.error_message,j.created_at,j.finished_at,j.payload_json,
+                    (j.result_id IS NULL AND r.id IS NOT NULL) AS retained_waiting,
                     {LIST_RESULT_SQL} AS list_result
                 FROM recognition_jobs j
-                LEFT JOIN results r ON r.id=j.result_id AND r.deleted_at=''
-                WHERE j.rowid IN (SELECT MAX(rowid) FROM recognition_jobs GROUP BY filename)
+                LEFT JOIN results r ON r.id={DISPLAY_RESULT_ID_SQL} AND r.deleted_at=''
+                WHERE j.rowid IN ({sample_job_rows_sql(show_progress=True)})
             """)}
-            from receipt_ocr.persistence.job_views import PUBLIC_COLUMNS, remote_public
-            remote = {row['job_id']: remote_public(row) for row in con.execute(f'SELECT {PUBLIC_COLUMNS} FROM danzhengtong_jobs WHERE active=1')}
+            from receipt_ocr.persistence.job_views import PUBLIC_COLUMNS
+            remote = {row['job_id']: sample_remote_status(row) for row in con.execute(f'SELECT {PUBLIC_COLUMNS} FROM danzhengtong_jobs WHERE active=1')}
             marks, versions = self.company_marks.snapshot(catalog, con)
         items = []
         for name, entry in catalog.items():
@@ -59,6 +62,12 @@ class SampleListing:
             options = json.loads(job['payload_json']) if job else {}
             if dzt and dzt['pending']:
                 status = '测试中'
+            elif job.get('result_id') and (job.get('status') == 'cancelled' or (dzt and dzt['status'] == 'cancelled')):
+                status = '部分完成'
+            elif dzt and dzt.get('partial'):
+                status = '部分完成'
+            elif dzt and dzt.get('branch_failed'):
+                status = '运行失败'
             filters = sample_result_filters(job, entry, result=result)
             items.append({
                 "filename": name,
@@ -69,7 +78,7 @@ class SampleListing:
                 "danzhengtong": dzt, "job_id": job.get('id'),
                 "task_id": job.get('task_id'), "job_created_at": job.get('created_at', ''),
                 "execution_mode": options.get('_sample_execution_mode', ''),
-                "retained_results": bool(options.get('_preserve_provider_results')),
+                "retained_results": bool(job.get('retained_waiting') or options.get('_preserve_provider_results')),
                 "result_id": job.get("result_id"), "error": job.get("error_message", ""),
                 "updated_at": job.get("finished_at") or job.get("created_at", ""),
                 "checks": {"date": filters['date']['state'], "seal": filters['seals']['combined']['state']},

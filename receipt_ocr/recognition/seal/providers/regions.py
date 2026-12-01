@@ -107,17 +107,20 @@ def qingtong_region_boxes(check) -> list[dict]:
 
 def qingtong_seal_regions(source, check) -> list[SealRegion]:
     """Express the QingTong boxes in the page fractions the pipeline speaks."""
-    boxes = qingtong_region_boxes(check)
+    return list(_qingtong_regions_by_index(source, qingtong_region_boxes(check)).values())
+
+
+def _qingtong_regions_by_index(source, boxes) -> dict[int, SealRegion]:
     if not boxes:
-        return []
+        return {}
     try:
         image = _read_image(source)
     except (OSError, ValueError):
-        return []
+        return {}
     height, width = image.shape[:2]
     if width <= 0 or height <= 0:
-        return []
-    regions = []
+        return {}
+    regions = {}
     for item in boxes:
         x1 = max(0.0, min(1.0, item["xyxy"][0] / width))
         y1 = max(0.0, min(1.0, item["xyxy"][1] / height))
@@ -125,21 +128,19 @@ def qingtong_seal_regions(source, check) -> list[SealRegion]:
         y2 = max(0.0, min(1.0, item["xyxy"][3] / height))
         if x2 - x1 <= 0 or y2 - y1 <= 0:
             continue
-        regions.append(
-            SealRegion(
-                x=x1,
-                y=y1,
-                width=x2 - x1,
-                height=y2 - y1,
-                color=detect_seal_color(
-                    image[int(y1 * height):int(y2 * height),
-                          int(x1 * width):int(x2 * width)],
-                    default=REMOTE_COLOR,
-                ),
-                role=classify_seal_role((x1 + x2) / 2, (y1 + y2) / 2),
-                pixel_ratio=0.0,
-                qingtong_cls=item["cls"],
-            )
+        regions[item["index"]] = SealRegion(
+            x=x1,
+            y=y1,
+            width=x2 - x1,
+            height=y2 - y1,
+            color=detect_seal_color(
+                image[int(y1 * height):int(y2 * height),
+                      int(x1 * width):int(x2 * width)],
+                default=REMOTE_COLOR,
+            ),
+            role=classify_seal_role((x1 + x2) / 2, (y1 + y2) / 2),
+            pixel_ratio=0.0,
+            qingtong_cls=item["cls"],
         )
     return regions
 
@@ -163,10 +164,10 @@ def qingtong_region_artifacts(
     if not artifact_dir or not boxes:
         return []
     prefix = str(artifact_url_prefix or "").rstrip("/")
-    regions = qingtong_seal_regions(source, check)
+    regions = _qingtong_regions_by_index(source, boxes)
     artifacts = []
-    for position, item in enumerate(boxes):
-        region = regions[position] if position < len(regions) else None
+    for item in boxes:
+        region = regions.get(item["index"])
         destination = Path(artifact_dir) / "seals" / f"qingtong-{item['index']}.png"
         try:
             save_pixel_region_crop(source, destination, item["xyxy"])
@@ -176,6 +177,7 @@ def qingtong_region_artifacts(
             {
                 "index": item["index"],
                 "api_index": item["api_index"],
+                "page_box": region.page_box if region is not None else None,
                 "color": region.color if region else REMOTE_COLOR,
                 "role": region.role if region else "",
                 "shape": ({"circle": "圆形", "ellipse": "椭圆", "rectangle": "矩形"}[

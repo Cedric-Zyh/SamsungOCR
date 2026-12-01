@@ -272,6 +272,16 @@ test('modified wheel zoom keeps the pointer over the same image coordinate; ordi
   assert.equal(image.style.width, '100%');
 });
 
+test('zooming in from a centered image accounts for its changing left margin', () => {
+  const h = imageHarness(), viewport = h.$('[data-image-viewport]'), image = h.$('[data-preview]');
+  h.reviewState.reviewZoom = .75;
+  viewport.scrollTo(0, 0);
+  image.getBoundingClientRect = () => ({left: image.style.width === '125%' ? 0 : 62.5, top:0});
+  h.controller.zoom(1.25, {x:250,y:0});
+  assert.equal(viewport.scrollLeft, 62.5);
+  assert.equal(viewport.scrollTop, 0);
+});
+
 test('pointer panning ends on cancellation and does not interfere with native touch scrolling', async () => {
   const h = imageHarness(), viewport = h.$('[data-image-viewport]');
   await viewport.dispatch('pointerdown', {clientX: 200, clientY: 200});
@@ -331,6 +341,22 @@ test('live readiness and summary resolve immediately after explicit date and sta
   await h.$('[data-seal-change]').dispatch('click');
   assert.equal(h.$('[data-confirm-pass]').disabled, true);
   assert.match(h.$('[data-status-summary]').innerHTML, /印章尚未确认/);
+});
+
+test('only differing date digits and the observed stamp number are highlighted in the review', () => {
+  const h = reviewHarness(), record = h.reviewState.current;
+  record.date_check = {actual: '2025-03-30', actual_display: '2025年3月30日', status: '不匹配'};
+  record.fields['签章要求'] = '上海客户收货章①';
+  record.seal_check = {recognized: '上海客户收货章（2）', status: '不匹配', comparison_policy: 'strict_text'};
+  h.controller.setupDateConfirmation(record, {});
+  h.controller.setupSealConfirmation(record, {});
+  assert.match(h.$('[data-date-comparison]').innerHTML, /2025-03-3<mark[^>]+>1<\/mark>/u);
+  assert.match(h.$('[data-date-result]').innerHTML, /2025年3月3<mark[^>]+>0<\/mark>日/u);
+  assert.match(h.$('[data-seal-comparison]').innerHTML, /收货章<mark[^>]+>①<\/mark>/u);
+  assert.match(h.$('[data-seal-value]').innerHTML, /收货章（<mark[^>]+>2<\/mark>）/u);
+  record.seal_check = {recognized: '上海客户收货章（1）', status: '不匹配', human_confirmed_match: false};
+  h.controller.setupSealConfirmation(record, {});
+  assert.doesNotMatch(h.$('[data-seal-comparison]').innerHTML, /<mark/u);
 });
 
 test('main recognized seal shows the backend winner instead of the retained QingTong OCR text', () => {
@@ -408,11 +434,13 @@ test('submitting disables all controls and blocks duplicate requests until compl
   const h = reviewHarness(); h.controller.syncReviewReadiness();
   const pending = h.controller.submitReview('确认通过', '通过');
   assert.equal(h.reviewState.reviewSaving, true);
+  assert.equal(h.$('[data-save-state]').textContent, '正在保存…');
   assert(h.controls.every(control => control.disabled));
   await h.controller.submitReview('确认通过', '通过');
   assert.equal(h.calls.length, 1);
   h.deferred.resolve(item()); await pending;
   assert.equal(h.reviewState.reviewSaving, false);
+  assert.equal(h.$('[data-save-state]').textContent, '已保存 ✓');
   assert.equal(h.$('[data-confirm-pass]').disabled, false);
 });
 

@@ -150,6 +150,30 @@ def register_sample_routes(app, get_dependencies):
         except KeyError:
             return jsonify(error='这次样单测试已不存在'), 404
 
+    @bp.post('/api/samples/tasks/<task_id>/stop')
+    def stop_run(task_id):
+        try:
+            return jsonify(center().store.stop_run(task_id))
+        except KeyError:
+            return jsonify(error='这次样单测试已不存在'), 404
+
+    @bp.post('/api/samples/jobs/<job_id>/danzhengtong/retry')
+    def retry_danzhengtong(job_id):
+        service = center()
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify(error='请选择要重试的单证通项目'), 400
+        try:
+            result = service.retry_danzhengtong(job_id, payload.get('remote_id'), payload.get('branch'))
+        except KeyError:
+            return jsonify(error='样单测试已更新，请刷新列表'), 404
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 409
+        if app.config['BACKGROUND_WORKER']:
+            service.start_worker()
+            service.worker.remote.wake()
+        return jsonify(result), 202
+
     @bp.get("/api/samples/history")
     def history():
         return jsonify(center().history())

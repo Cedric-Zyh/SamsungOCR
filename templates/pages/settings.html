@@ -134,49 +134,49 @@
         <section id="settings-data-panel" class="settings-tab-panel" role="tabpanel" data-settings-panel="data" aria-labelledby="settings-tab-data" hidden>
           <div class="settings-data-grid">
             <section class="settings-card bootstrap-data-settings" aria-labelledby="bootstrap-data-title">
-              <div class="settings-section-heading">
-                <div class="setting-item-copy">
-                  <span class="setting-item-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9M8 5.25l8 4.5"/></svg></span>
-                  <div><h2 id="bootstrap-data-title">样单与标准章迁移</h2><p>打包带到另一台电脑，导入后即可使用。</p></div>
+              <div class="setting-item-copy">
+                <span class="setting-item-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9M8 5.25l8 4.5"/></svg></span>
+                <div><h2 id="bootstrap-data-title">样单与标准章迁移</h2><p>打包带到另一台电脑，导入后即可使用。</p></div>
+              </div>
+              <div class="settings-data-field">
+                <label for="bootstrap-scope">数据范围</label>
+                <div class="bootstrap-scope-select">
+                  <select id="bootstrap-scope" aria-label="导出或导入的数据范围">
+                    <option value="all">样单和标准章</option>
+                    <option value="samples">仅样单</option>
+                    <option value="standards">仅标准章</option>
+                  </select>
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
                 </div>
               </div>
-              <div class="bootstrap-data-actions">
-                <div class="bootstrap-scope-field">
-                  <label for="bootstrap-scope">数据范围</label>
-                  <div class="bootstrap-scope-select">
-                    <select id="bootstrap-scope" aria-label="导出或导入的数据范围">
-                      <option value="all">样单和标准章</option>
-                      <option value="samples">仅样单</option>
-                      <option value="standards">仅标准章</option>
-                    </select>
-                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-                  </div>
-                </div>
-                <div class="bootstrap-action-buttons">
-                  <button type="button" id="bootstrap-export" class="secondary-button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 15v5h14v-5"/></svg><span>导出数据包</span></button>
-                  <button type="button" id="bootstrap-import" class="primary-button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4 4 4-4 4 4M5 15v5h14v-5"/></svg><span>导入数据包</span></button>
-                  <input type="file" id="bootstrap-file" accept=".zip,application/zip" aria-label="选择样单与标准章数据包" hidden>
-                  <button type="button" id="bootstrap-refresh" class="secondary-button" hidden>刷新查看</button>
-                </div>
+              <div class="settings-data-actions">
+                <button type="button" id="bootstrap-export" class="secondary-button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 15v5h14v-5"/></svg><span>导出数据包</span></button>
+                <button type="button" id="bootstrap-import" class="primary-button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4 4 4-4 4 4M5 15v5h14v-5"/></svg><span>导入数据包</span></button>
+                <input type="file" id="bootstrap-file" accept=".zip,application/zip" aria-label="选择样单与标准章数据包" hidden>
+                <button type="button" id="bootstrap-refresh" class="secondary-button" hidden>刷新查看</button>
               </div>
-              <details class="settings-plan-help bootstrap-data-help"><summary>数据范围与重复导入说明</summary><p>包含样单原图、标注和当前标准章，不包含测试记录、正式回单或服务密钥。同名样单和同签章要求的标准章保留本机版本，重复导入自动跳过。</p><p>先选择数据范围，再导出或导入。合并数据包也可只导入其中一种，图片保留原文件。</p></details>
-              <p id="bootstrap-status" role="status" aria-live="polite"></p>
+              <div class="settings-data-footer">
+                <p id="bootstrap-status" role="status" aria-live="polite"></p>
+                <details class="bootstrap-data-help"><summary>数据范围与重复导入说明</summary><p>包含样单原图、标注和当前标准章，不包含测试记录、正式回单或服务密钥。同名样单和同签章要求的标准章保留本机版本，重复导入自动跳过。</p><p>先选择数据范围，再导出或导入。合并数据包也可只导入其中一种，图片保留原文件。</p></details>
+              </div>
             </section>
-            <section class="settings-card retention-settings" aria-labelledby="retention-settings-title">
-              <div class="setting-item-copy retention-settings-copy">
+            <form id="retention-form" class="settings-card" aria-labelledby="retention-settings-title">
+              <div class="setting-item-copy">
                 <span class="setting-item-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg></span>
                 <div><h2 id="retention-settings-title">数据保留</h2><p id="retention-description">到期自动清理回单、识别记录及本地中间文件。</p></div>
               </div>
-              <form id="retention-form" class="retention-form">
+              <div class="settings-data-field">
                 <label for="retention-days">保留天数</label>
-                <div class="retention-controls">
-                  <div class="retention-input-wrap"><input id="retention-days" name="retention_days" type="number" min="1" max="3650" step="1" value="{{ retention_days }}" inputmode="numeric" aria-describedby="retention-description retention-range"><span>天</span></div>
-                  <button id="save-retention-days" type="submit" class="primary-button">保存设置</button>
-                </div>
+                <div class="retention-input-wrap"><input id="retention-days" name="retention_days" type="number" min="1" max="3650" step="1" value="{{ retention_days }}" inputmode="numeric" aria-describedby="retention-description retention-range"><span aria-hidden="true">天</span></div>
+              </div>
+              <div class="settings-data-actions">
+                <button id="save-retention-days" type="submit" class="primary-button">保存设置</button>
+              </div>
+              <div class="settings-data-footer">
                 <small id="retention-range">默认 {{ retention_default_days }} 天 · 可设置 1–3650 天</small>
                 <span id="retention-save-status" class="retention-save-status" role="status" aria-live="polite"></span>
-              </form>
-            </section>
+              </div>
+            </form>
           </div>
           <details class="settings-runtime"><summary><span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4"/></svg>运行信息</span><span class="settings-chevron" aria-hidden="true">⌄</span></summary><div><span>运行环境<strong>{{ python_path }}</strong></span><span>数据存储<strong>storage/results.db</strong></span></div></details>
         </section>

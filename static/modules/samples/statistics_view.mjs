@@ -13,7 +13,7 @@ export function statisticsScopeSummary(data, rows, taskId) {
   const batch = data.batches.find(item => item.id === taskId);
   if (batch) return `指定批次 · ${batch.name || '样单测试'} · 当前范围 ${rows.length} 张`;
   const batches = new Set(rows.map(row => row.task_id).filter(Boolean));
-  return `每张最新测试${batches.size ? ` · 来自 ${batches.size} 个批次` : ''}`;
+  return `每张最新结果${batches.size ? ` · 来自 ${batches.size} 个批次` : ''}`;
 }
 
 export function statisticsScopeNote(data, rows, taskId) {
@@ -21,11 +21,11 @@ export function statisticsScopeNote(data, rows, taskId) {
   if (batch) {
     const schemes = [...(batch.scheme_labels?.date || []).map(label => `日期：${label}`),
       ...(batch.scheme_labels?.seal || []).map(label => `印章：${label}`)];
-    return `仅统计「${batch.name || '样单测试'}」涉及的样单，当前公司筛选命中 ${rows.length} 张。${statTime(batch.created_at)} · ${batch.status || '状态未记录'}${schemes.length ? ` · ${schemes.join('、')}` : ''}。评估使用当前人工标注。`;
+    return `仅统计最新结果来自「${batch.name || '样单测试'}」的样单，当前公司筛选命中 ${rows.length} 张。${statTime(batch.created_at)} · ${batch.status || '状态未记录'}${schemes.length ? ` · ${schemes.join('、')}` : ''}。评估使用当前人工标注。`;
   }
   const times = rows.map(row => row.tested_at).filter(Boolean).sort((a, b) => new Date(a) - new Date(b));
   const batches = new Set(rows.map(row => row.task_id).filter(Boolean));
-  return `每张样单只取最近一次测试，未测试样单也保留；可能混合不同时间与识别方案，不会为某一路单独补取旧结果。${times.length ? `测试时间 ${statTime(times[0])} 至 ${statTime(times.at(-1))}${batches.size ? `，来自 ${batches.size} 个批次` : ''}。` : ''}`;
+  return `每张样单统计最近保存的结果，未测试样单也显示。测试进行中沿用已保存的结果，取消且没有结果的任务会被跳过。${times.length ? `测试时间 ${statTime(times[0])} 至 ${statTime(times.at(-1))}${batches.size ? `，来自 ${batches.size} 个批次` : ''}。` : ''}`;
 }
 
 export function statisticsSummary(rows, tab) {
@@ -37,7 +37,7 @@ export function statisticsSummary(rows, tab) {
     c.unannotated ? `<span>待标注 ${drill(c.unannotated, 'pending_truth', {label:'查看待标注样单'})}</span>` : '',
     c.untested ? `<span>未测试 ${drill(c.untested, 'untested', {label:'查看未测试样单'})}</span>` : '',
     c.pending ? `<span>测试中 ${c.pending}</span>` : '',
-    c.failed ? `<span>运行失败 ${c.failed}</span>` : '',
+    c.failed ? `<span>${tab === 'date' ? '日期' : '印章'}执行失败 ${c.failed}</span>` : '',
   ].filter(Boolean).join('');
   return `<div class="sample-stat-summary-main">
     <div class="sample-stat-summary-item"><span>样单数</span><strong>${c.total}</strong></div>

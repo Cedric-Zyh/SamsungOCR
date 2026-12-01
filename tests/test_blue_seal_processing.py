@@ -44,8 +44,19 @@ def test_remote_boxes_infer_each_stamp_colour_from_its_own_pixels(tmp_path):
     assert regions[1].x == .5 and regions[1].width == .4
     artifacts = qingtong_region_artifacts(source, check, tmp_path / "out", "/files")
     assert [item["color"] for item in artifacts] == ["red", "blue"]
+    assert [item["page_box"] for item in artifacts] == [region.page_box for region in regions]
     crop = cv2.imread(str(tmp_path / "out/seals/qingtong-1.png"))
     assert np.array_equal(crop, image[10:190, 250:450])
+
+
+def test_stamp_geometry_stays_with_its_crop_after_an_outside_box(tmp_path):
+    source = tmp_path / "page.png"
+    cv2.imwrite(str(source), np.full((200, 200, 3), 255, np.uint8))
+    check = remote_check([220, 20, 240, 40], [20, 120, 70, 160], [100, 80, 180, 110])
+    artifacts = qingtong_region_artifacts(source, check, tmp_path / "out", "/files")
+    assert [item["index"] for item in artifacts] == [1, 2]
+    assert artifacts[0]["page_box"] == pytest.approx((.1, .6, .25, .2))
+    assert artifacts[1]["page_box"] == pytest.approx((.5, .4, .4, .15))
 
 
 def test_pale_blue_is_detected_without_admitting_neutral_form_ink():

@@ -38,7 +38,7 @@ def management_jobs(ctx, day, rows=None):
     return sorted(jobs.values(), key=lambda job: (job['created_at'], order.get(job['id'], 0)), reverse=True)
 
 
-def management_listing(ctx, filters, page, page_size, *, reviewable=False, selected_ids=None, deferred_ids=None):
+def management_listing(ctx, filters, page, page_size, *, reviewable=False, selected_ids=None, deferred_ids=None, navigation=False):
     day = filters.get("import_date", "")
     if date.fromisoformat(day).isoformat() != day:
         raise ValueError("请选择有效的导入日期")
@@ -81,8 +81,9 @@ def management_listing(ctx, filters, page, page_size, *, reviewable=False, selec
         if job:
             row["processing_job"] = job
             row["management_task_id"] = job["task_id"]
-            row['danzhengtong_job_id'] = job['id']
-            row['danzhengtong_task'] = job.get('danzhengtong')
+            if not job.get('retry_scope') or job.get('danzhengtong') or not row.get('danzhengtong_task'):
+                row['danzhengtong_job_id'] = job['id']
+                row['danzhengtong_task'] = job.get('danzhengtong')
             row['remote_waiting'] = bool(job.get('danzhengtong', {}).get('pending')) if job.get('danzhengtong') else False
         status = job["status"] if job else ""
         if status == 'failed' and row.get('remote_waiting'):
@@ -134,6 +135,12 @@ def management_listing(ctx, filters, page, page_size, *, reviewable=False, selec
     metadata = deferred_scope_metadata(filtered, deferred_ids)
     filtered.sort(key=lambda row: (row.get("created_at", ""), row.get("id") or 0,
                                   (row.get("processing_job") or {}).get("id", "")), reverse=True)
+    if navigation:
+        # Keep positions among pending uploads without loading OCR evidence.
+        return {"items": [{"id": row["id"], "offset": index}
+                          for index, row in enumerate(filtered)
+                          if row.get("id") and not row.get("processing_status")],
+                "total": len(filtered), "page_size": page_size}
     offset = (page - 1) * page_size
     selected = filtered[offset:offset + page_size]
     # Decode expensive OCR evidence only for the visible page, after counting

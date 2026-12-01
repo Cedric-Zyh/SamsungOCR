@@ -75,6 +75,7 @@ body[data-active-page="review"] .review-preview { padding:0; border-right:1px so
 .image-zoom-controls { display:flex; align-items:center; gap:5px; }
 .image-zoom-controls [data-zoom-label] { width:38px; text-align:center; font-size:11px; font-variant-numeric:tabular-nums; color:#718096; }
 .image-viewport { height:calc(100dvh - 326px); min-height:330px; overflow:auto; padding:16px; overscroll-behavior:contain; }
+.image-viewport > [data-preview] { margin-inline:auto; }
 .review-page [data-preview] { display:block; width:100%; max-width:none; max-height:none; height:auto; object-fit:initial; border:1px solid #d7dfe9; background:#fff; position:static; }
 .image-caption { margin:0; padding:10px 12px; border-top:1px solid var(--line); background:#f7f9fc; color:#718096; font-size:11px; }
 .image-empty { padding:40px 14px; color:#718096; font-size:13px; text-align:center; }
@@ -171,7 +172,6 @@ body:not([data-active-page="progress"]) #review-entry-count { display:none; }
 .record-filter-table .record-file-column { min-width:175px; }
 .record-filter-table .record-customer-column { min-width:185px; }
 .record-filter-table .record-date-column { min-width:170px; }
-.record-filter-table tbody[aria-busy=true] { opacity:.5; }
 .record-filter-table th:has(input[type=checkbox]) { vertical-align:middle; }
 .record-filter-table th:last-child,.record-filter-table td:last-child { min-width:145px; }
 .record-filter-table .row-actions { flex-wrap:nowrap; }
@@ -281,8 +281,6 @@ body:is([data-active-page="progress"],[data-active-page="records"]) .hero .subti
 .table-popover label { display:block; margin-top:12px; color:#718096; font-size:12px; }
 .table-popover input,.table-popover select { display:block; width:100%; height:35px; margin-top:6px; border:1px solid #d2d9e2; border-radius:5px; background:white; padding:6px 8px; color:#35445a; font:inherit; }
 .table-popover p { color:#8794a7; font-size:11px; margin:12px 0 0; }
-.record-more-menu { width:146px; padding:5px; }.record-more-menu button { display:block; width:100%; border:0; background:transparent; color:#35445a; padding:9px 10px; border-radius:5px; text-align:left; font:inherit; cursor:pointer; }
-.record-more-menu button:hover { background:#f1f5fb; }.record-more-menu [data-menu-delete] { color:#b83c36; }
 body[data-active-page="review"] .review-workspace .review-layout { grid-template-columns:minmax(0,1.45fr) minmax(400px,1fr); }
 body[data-active-page="review"] .review-form { padding:16px; max-height:calc(100dvh - 222px); }
 .review-page .modal-header { padding:11px 16px; }.review-page .review-queue-bar { margin-bottom:10px; padding:8px 12px; }

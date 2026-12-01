@@ -205,6 +205,20 @@ def merge_paginated_results(results: list[dict]) -> list[dict]:
                 footer.get("processing_artifacts") or {"date": [], "seals": []}
             )
             merged["page_group"]["footer_result_id"] = int(footer.get("id") or 0)
+            merged["review_evidence_page"] = {
+                key: footer.get(key) for key in ("filename", "stored_name", "preview_url", "preview_date_box")
+            }
+            evidence_page = merged["review_evidence_page"]
+            evidence_page["page_number"] = pages.index(footer) + 1
+            for key in ("original_url", "signature_footer"):
+                if footer.get(key):
+                    evidence_page[key] = copy.deepcopy(footer[key])
+            upload = footer.get("danzhengtong") or {}
+            if upload:
+                evidence_page["danzhengtong"] = {
+                    key: upload[key] for key in ("input_kind", "input_url", "input_layout", "preprocessed_page_url")
+                    if key in upload
+                }
 
         if "review_issues" in merged:
             merged["review_issues"] = [item for item in merged["review_issues"]

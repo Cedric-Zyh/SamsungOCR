@@ -61,10 +61,18 @@ def _publish_date_region(run: DateCropRun, region: DateCropRegion) -> None:
     if not run.artifact_dir:
         return
     prefix = run.artifact_url_prefix.rstrip("/")
+    line_page_box = (
+        image.x + line_box[0] * image.width,
+        image.y + line_box[1] * image.height,
+        line_box[2] * image.width,
+        line_box[3] * image.height,
+    ) if image.line_box is not None else None
     run.artifacts.append(
         {
             "variant": "日期区域",
             "ocr_backend": run.services.backend_label(run.ocr_backend),
+            "page_box": region_box,
+            "date_line_page_box": line_page_box,
             "original_url": _url(prefix, image.raw),
             "color_clean_url": _url(prefix, image.color_clean),
             "line_clean_url": _url(prefix, image.crop),

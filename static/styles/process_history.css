@@ -17,7 +17,7 @@
 .process-execution-status:is([data-state="queued"],[data-state="running"]) {color:#937845}
 .process-execution-status:is([data-state="ready"],[data-state="cancelled"],[data-state="unknown"],[data-state="awaiting_upload"]) {color:#84897d}
 .process-close-icon {display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:6px;border:0;background:transparent;border-radius:5px;color:#73786c;cursor:pointer;flex:none}
-.process-close-icon svg {width:22px;height:22px}
+.process-close-icon svg {width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .process-close-icon:hover {background:#eceee6;color:#38472d}
 .process-history-body {min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:0 20px 20px;flex:1}
 .process-milestones {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:0 0 16px;padding:20px 28px;gap:32px;list-style:none;background:#eef1e9;border-radius:7px}

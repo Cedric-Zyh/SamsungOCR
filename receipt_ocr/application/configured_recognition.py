@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from copy import deepcopy
 
-from ..domain.seal_standards import apply_standard_check
+from ..domain.seal_standards import apply_standard_check, requirement_key
 from ..domain.decision_provenance import record_evaluation, standards_catalog_reference, PROVENANCE_KEY
 from ..recognition.seal.layout_settings import seal_layout_settings_scope
 from ..recognition.seal.postprocess.name_correction import company_name_correction_scope
@@ -25,6 +25,12 @@ class ConfiguredRecognition:
     def recognize(self, *args, recognition_config=None, previous_fields=None, **kwargs):
         self.restore_credentials()
         standards = deepcopy(self.database.list_seal_standards())
+        key = requirement_key((previous_fields or {}).get('签章要求'))
+        if key:
+            kwargs['danzhengtong_red_only'] = any(
+                standard.get('color') == 'red'
+                and requirement_key(standard.get('requirement')) == key
+                for standard in standards)
         with company_name_correction_scope(standards), seal_layout_settings_scope(standards):
             result = self.recognition.recognize(
                 *args, recognition_config=recognition_config,

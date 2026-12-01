@@ -57,6 +57,9 @@ function element(document, tagName = 'DIV') {
       if (!listeners.has(name)) listeners.set(name, []);
       listeners.get(name).push(callback);
     },
+    removeEventListener(name, callback) {
+      listeners.set(name, (listeners.get(name) || []).filter(handler => handler !== callback));
+    },
     async emit(name, props = {}) {
       const event = {target: this, currentTarget: this, defaultPrevented: false,
         preventDefault() { this.defaultPrevented = true; }, ...props};
@@ -91,8 +94,9 @@ function harness({hash = '#records', loaded = true} = {}) {
   $('[data-page="records"]').append(opener, $('#record-search')); document.activeElement = opener;
   $('#review-template').content = {cloneNode: () => element(document)};
   $('.review-workspace').append($('[data-review-divider]'));
+  const selectorLists = new Map();
   const $$ = selector => selector === '[data-page]' ? pages : selector === '[data-nav]' ? links
-    : selector === '[data-close-modal]' ? [$('#review-close')] : [];
+    : selector === '[data-close-modal]' ? [$('#review-close')] : selectorLists.get(selector) || [];
   const location = {hash};
   const history = {
     replaceState(_state, _title, next) { historyCalls.push(['replace', next]); location.hash = next; },
@@ -117,6 +121,8 @@ function harness({hash = '#records', loaded = true} = {}) {
     fieldEditor: () => '', renderProductTable() {}, renderArtifacts() {},
     renderHistory: (...args) => behavior.renderHistory(...args), renderGroundTruth: async () => {}, ensureReviewScope() {},
     loadReviewQueue: (...args) => behavior.loadReviewQueue(...args),
+    retrySample: (...args) => behavior.retrySample?.(...args),
+    getRecordBrowse: (...args) => behavior.getRecordBrowse?.(...args),
     routePage: () => navigation.routePage(), showPage: page => navigation.showPage(page),
   });
   const options = {
@@ -130,13 +136,159 @@ function harness({hash = '#records', loaded = true} = {}) {
     loadReviewQueue: (...args) => behavior.loadReviewQueue(...args), loadDailyResults: async () => {}, loadReport: async () => {},
     loadRecords: async options => { loads.push(options); state.records.recordsLoaded = true; },
     loadSealCenter: (...args) => behavior.loadSealCenter(...args),
+    loadSamples: (...args) => behavior.loadSamples?.(...args),
   };
   navigation = createNavigation(options);
   return {document, window, location, historyCalls, nodes, $, dialog, opener, table,
-    state, review, navigation, reviewNavigation, options, loads, notices, opened, environment, ui, behavior};
+    state, review, navigation, reviewNavigation, options, loads, notices, opened, environment, ui, behavior, selectorLists};
 }
 
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
+
+test('date, stamp and signature requirement boxes focus on the whole page and retain stamp hover links', async () => {
+  const h = harness();
+  h.window.matchMedia = () => ({matches: true});
+  h.window.Image = class { naturalWidth = 800; set src(url) { if (url) queueMicrotask(() => this.onload?.()); } };
+  const stamps = [{index: 0, color: 'red', page_box: [.5,.5,.25,.10], original_url: '/files/first.png', combined_text: '客户甲印章'},
+    {index: 1, color: 'red', page_box: [.5,.7,.25,.10], original_url: '/files/second.png', combined_text: '客户乙印章'}];
+  h.behavior.api = async () => ({id: 41, filename: 'receipt.jpg', stored_name: 'receipt.jpg',
+    preview_url: '/files/previews/annotated.jpg', fields: {}, seal_regions: stamps.map(item => item.page_box),
+    processing_artifacts: {seals: stamps, date: [{original_url: '/files/date.png', page_box: [.7,.57,.16,.035]}],
+      signature_requirement: [{original_url: '/files/requirement.png', crop_box: [10,450,580,480], page_size: [800,1100]}]}});
+  const image = h.$('[data-preview]'), viewport = h.$('[data-image-viewport]');
+  const readout = h.$('[data-page-seal-readout]');
+  const restore = h.$('[data-page-restore]');
+  const selectors = stamps.map((_, index) => {
+    const button = element(h.document, 'BUTTON');
+    button.dataset.sealWorkspaceSelect = String(index);
+    return button;
+  });
+  h.selectorLists.set('[data-seal-workspace-select],[data-seal-workspace-panel]', selectors);
+  Object.assign(viewport, {clientWidth:420, clientHeight:340});
+  Object.assign(image, {naturalWidth:800, clientLeft:1, clientTop:1, offsetLeft:16, offsetTop:16});
+  Object.defineProperties(image, {
+    clientWidth: {get: () => (parseFloat(image.style.width) || 100) * 4},
+    clientHeight: {get: () => (parseFloat(image.style.width) || 100) * 5.5},
+  });
+  await h.review.openReview(41, {mode: 'view', imageGroup: 'page'});
+  await image.emit('load');
+  for (const [label, sealIndex] of [['印章 2', 1], ['印章 1', 0], ['日期区域'], ['签章要求']]) {
+    const region = viewport.children.find(node => node.attributes['aria-label'] === `定位${label}`);
+    assert.equal(region.hidden, false);
+    if (sealIndex !== undefined) {
+      await region.emit('pointerenter', {pointerType: 'mouse'});
+      assert.equal(readout.textContent, `${label} · ${stamps[sealIndex].combined_text}`);
+      assert.equal(readout.hidden, false);
+      assert.deepEqual(selectors.map(button => button.classList.contains('is-page-seal-linked')), [sealIndex === 0, sealIndex === 1]);
+      assert.equal(image.src, '/files/uploads/receipt.jpg');
+      await region.emit('pointerleave', {pointerType: 'mouse'});
+      assert.equal(readout.hidden, true);
+      await region.emit('focus');
+      assert.equal(readout.hidden, false);
+      await region.emit('blur');
+      assert.equal(readout.hidden, true);
+    }
+    await region.emit('click');
+    assert.equal(h.state.review.reviewImages[h.state.review.reviewImageIndex].group, 'page');
+    assert.equal(image.src, '/files/uploads/receipt.jpg');
+    assert(viewport.children.includes(region));
+    assert(h.state.review.reviewZoom > 1);
+    assert.equal(restore.hidden, false);
+    await restore.emit('click');
+    assert.deepEqual([h.state.review.reviewZoom, viewport.scrollLeft, viewport.scrollTop], [1, 0, 0]);
+    assert.equal(restore.hidden, true);
+  }
+});
+
+test('restoring after several box clicks recovers the initial zoom, scroll and comparison split without reloading the page', async () => {
+  const h = harness(), frames = new Map(), imageRequests = [];
+  let frameId = 0;
+  h.window.requestAnimationFrame = callback => { frames.set(++frameId, callback); return frameId; };
+  h.window.cancelAnimationFrame = id => frames.delete(id);
+  const advance = time => { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback(time)); };
+  h.window.Image = class {
+    naturalWidth = 800;
+    set src(url) { if (url) { imageRequests.push(url); queueMicrotask(() => this.onload?.()); } }
+  };
+  h.behavior.api = async () => ({id: 41, filename: 'receipt.jpg', stored_name: 'receipt.jpg', fields: {},
+    danzhengtong: {input_kind: 'full_page', input_url: '/files/clean.png'},
+    seal_regions: [[.68,.7,.1,.07]],
+    processing_artifacts:{date:[{original_url:'/files/date.png', page_box:[.68,.63,.21,.04]}]}});
+  const page = h.$('[data-image-source-group="page"]');
+  const date = h.$('[data-image-source-group="date"]');
+  page.dataset.imageSourceGroup = 'page';
+  date.dataset.imageSourceGroup = 'date';
+  h.selectorLists.set('[data-image-source-group]', [page, date]);
+  const restore = h.$('[data-page-restore]');
+  const image = h.$('[data-preview]'), viewport = h.$('[data-image-viewport]');
+  Object.assign(viewport, {clientWidth:420, clientHeight:340});
+  Object.assign(image, {naturalWidth:800, naturalHeight:1200, clientLeft:1, clientTop:1, offsetLeft:16, offsetTop:16});
+  Object.defineProperties(image, {
+    clientWidth: {get: () => (parseFloat(image.style.width) || 100) * 4},
+    clientHeight: {get: () => (parseFloat(image.style.width) || 100) * 6},
+  });
+  await h.review.openReview(41, {mode:'view', imageGroup:'page'});
+  await image.emit('load');
+  const requestCount = imageRequests.length;
+  const dateBox = viewport.children.find(node => node.dataset.regionGroup === 'date');
+  const sealBox = viewport.children.find(node => node.dataset.regionGroup === 'seal');
+  const comparison = viewport.children.find(node => node.className === 'page-comparison-image');
+  const track = viewport.children.find(node => node.className === 'page-comparison-track');
+  const divider = track.children.find(node => node.className === 'page-comparison-divider');
+  Object.assign(comparison, {naturalWidth:800, naturalHeight:1200});
+  await comparison.emit('load');
+  await divider.emit('keydown', {key:'ArrowUp'});
+  const initialSplit = comparison.style.clipPath;
+  assert.equal(restore.hidden, true);
+
+  h.state.review.reviewZoom = 1.5;
+  image.style.width = '150%';
+  viewport.scrollTo(85, 490);
+  await dateBox.emit('click');
+  assert.equal(dateBox.classList.contains('is-region-recent'), true);
+  const dateCenterY = () => parseFloat(dateBox.style.top) + parseFloat(dateBox.style.height) / 2 - viewport.scrollTop;
+  advance(10);
+  let previousY = dateCenterY();
+  for (const time of [35, 65, 120]) {
+    advance(time);
+    const y = dateCenterY();
+    assert(y > previousY && y < viewport.clientHeight / 2, `Date box should approach the center without passing it, got ${previousY} → ${y}`);
+    previousY = y;
+  }
+  assert(h.state.review.reviewZoom > 1.5);
+  assert.notEqual(viewport.scrollTop, 490);
+  assert.equal(image.src, '/files/uploads/receipt.jpg');
+  await sealBox.emit('click');
+  advance(230); advance(450);
+  assert.equal(page.attributes['aria-pressed'], 'true');
+  assert.equal(restore.hidden, false);
+  assert.equal(comparison.style.clipPath, initialSplit);
+  await divider.emit('keydown', {key:'Home'});
+  assert.equal(comparison.style.clipPath, 'inset(0% 0 0)');
+  restore.focus();
+  await restore.emit('click');
+  advance(500); advance(720);
+  assert.equal(image.src, '/files/uploads/receipt.jpg');
+  assert.deepEqual([h.state.review.reviewZoom, viewport.scrollLeft, viewport.scrollTop], [1.5, 85, 490]);
+  assert.equal(comparison.style.clipPath, initialSplit);
+  assert.equal(restore.hidden, true);
+  assert.equal(h.document.activeElement, dateBox);
+  await dateBox.emit('animationend');
+  assert.equal(dateBox.classList.contains('is-region-recent'), false);
+
+  await dateBox.emit('click');
+  advance(760); advance(980);
+  await page.emit('click');
+  advance(1000); advance(1220);
+  assert.deepEqual([h.state.review.reviewZoom, viewport.scrollLeft, viewport.scrollTop], [1.5, 85, 490]);
+  assert.equal(imageRequests.length, requestCount);
+  await dateBox.emit('click');
+  await date.emit('click');
+  assert.equal(image.src, '/files/date.png');
+  assert.equal(restore.hidden, true);
+  advance(1250); advance(1470);
+  assert.equal(h.state.review.reviewZoom, 1);
+});
 
 for (const sample of [false, true]) {
   test(`seal source ${sample ? 'sample' : 'receipt'} opens above its archive and closes back to the refreshed source button`, async () => {
@@ -301,6 +453,19 @@ test('explicit close cleans the review once and keeps its return context in the 
   assert.equal(h.document.activeElement,h.opener);
 });
 
+test('automatically opening the next review preserves the last saved return anchor', () => {
+  const h = harness();
+  const navigation = h.navigation.reviewDialog;
+  const context = {items: [{id: 41, offset: 4}, {id: 42, offset: 5}], filterKey: 'overall=pending'};
+  navigation.accept(navigation.capture());
+  h.navigation.showPage('review');
+  navigation.trackRecord(41, context);
+  navigation.trackSaved({id: 41, review_status: '确认通过'});
+  navigation.trackRecord(42, context);
+  h.review.closeModal();
+  assert.deepEqual(h.loads.at(-1)?.anchor, {id: 41, offset: 4, filterKey: 'overall=pending', reviewStatus: '确认通过'});
+});
+
 test('a dismissed detail request cannot install its return context after navigation', async () => {
   const h = harness({hash:'#seal-center'});
   h.navigation.showPage('seal-center');
@@ -426,6 +591,28 @@ async function sampleBrowseHarness(id = 42, browseIds = [41, 42, 43]) {
   await h.review.openReview(id, {sample: true, browseIds});
   return {...h, requests};
 }
+
+test('sample retest keeps detail open and its late result leaves a closed viewer alone', async () => {
+  const h = await sampleBrowseHarness(42);
+  const entry = h.$('[data-enter-review]');
+  const calls = [];
+  h.behavior.retrySample = async filename => { calls.push(filename); return true; };
+  await entry.emit('click');
+  assert.deepEqual(calls, ['42.jpg']);
+  assert.equal(h.dialog.open, true);
+  assert.equal(h.location.hash, '#sample-view/42');
+  assert.match(h.$('[data-review-mode-note]').textContent, /已加入测试队列/);
+
+  let resolve;
+  h.behavior.retrySample = () => new Promise(done => { resolve = done; });
+  const submitting = entry.emit('click');
+  assert.equal(entry.textContent, '提交中…');
+  h.review.closeModal();
+  resolve(true);
+  await submitting;
+  assert.equal(h.dialog.open, false);
+  assert.equal(h.location.hash, '#samples');
+});
 
 test('sample arrows follow source order, stop at both ends, and preserve one modal and its return position', async () => {
   const h = await sampleBrowseHarness(42, [43, 42, 41]);
@@ -772,4 +959,97 @@ test('returning from physical call details retains the original statistics filte
   assert.equal(h.location.hash, '#samples');
   assert.equal(h.document.activeElement, h.source);
   assertStatisticsContext(h);
+});
+
+async function receiptBrowseHarness(mode = 'view') {
+  const h = harness(); h.review.initialize();
+  const requests = [], items = [41, 42, 43].map((id, i) => ({id, offset: 24 + i}));
+  h.behavior.getRecordBrowse = async () => ({items, total: 27, page_size: 25, filterKey: 'current-filter'});
+  h.behavior.api = async route => {
+    requests.push(route);
+    const id = Number(route.match(/results\/(\d+)/)[1]);
+    return {id, filename: `${id}.jpg`, fields: {}, review_status: '待复核'};
+  };
+  await h.review.openReview(41, {mode});
+  return {...h, requests};
+}
+
+for (const mode of ['view', 'review']) test(`receipt ${mode} uses one browsing window across list pages without saving`, async () => {
+  const h = await receiptBrowseHarness(mode);
+  assert.equal(h.$('#review-browse-prev').disabled, true);
+  assert.equal(h.$('#review-browse-next').getAttribute('aria-label'), '下一张回单');
+  await h.$('#review-browse-next').emit('click');
+  assert.equal(h.state.review.current.id, 42);
+  assert.equal(h.state.review.reviewMode, mode);
+  assert.equal(h.state.review.current.review_status, '待复核');
+  assert.equal(h.$('#review-browse-position').textContent, '2 / 3');
+  assert.equal(h.dialog.showCount, 1);
+  h.review.closeModal();
+  assert.equal(h.location.hash, '#records');
+  assert.deepEqual(h.loads.at(-1).anchor, {id: 42, offset: 25, filterKey: 'current-filter'});
+  assert(h.requests.every(route => /^\/api\/results\/\d+$/.test(route)));
+});
+
+test('receipt arrow keys navigate but leave typing, modified keys and unsaved edits alone', async () => {
+  const h = await receiptBrowseHarness('review');
+  const input = {closest: selector => selector.includes('input, textarea') ? {} : null};
+  await h.document.emit('keydown', {key: 'ArrowRight', target: input});
+  await h.document.emit('keydown', {key: 'ArrowRight', ctrlKey: true});
+  assert.equal(h.state.review.current.id, 41);
+  h.review.setReviewDirty();
+  await h.document.emit('keydown', {key: 'ArrowRight'});
+  assert.equal(h.state.review.current.id, 41);
+  assert.equal(h.state.review.reviewDirty, true);
+  h.window.confirm = () => true;
+  await h.document.emit('keydown', {key: 'ArrowRight'});
+  assert.equal(h.state.review.current.id, 42);
+  await h.document.emit('keydown', {key: 'ArrowLeft'});
+  assert.equal(h.state.review.current.id, 41);
+});
+
+test('closing a pending receipt switch keeps the last opened return anchor and fences the late response', async () => {
+  const h = await receiptBrowseHarness();
+  let resolve;
+  h.behavior.api = () => new Promise(done => { resolve = done; });
+  const moving = h.$('#review-browse-next').emit('click');
+  h.review.closeModal();
+  assert.equal(h.loads.at(-1).anchor.id, 41);
+  resolve({id: 42, filename: '42.jpg', fields: {}}); await moving;
+  assert.equal(h.dialog.open, false);
+  assert.equal(h.state.review.current, null);
+  assert.equal(h.location.hash, '#records');
+});
+
+for (const exit of ['close','escape','back']) test(`sample library ${exit} returns the last successfully viewed filename to the list`, async () => {
+  const h = harness({hash:'#samples'}), anchors = [];
+  h.navigation.showPage('samples'); h.review.initialize();
+  h.behavior.loadSamples = async anchor=>anchors.push(anchor);
+  h.behavior.api = async route=>({id:Number(route.match(/results\/(\d+)/)[1]),filename:'sample.jpg',fields:{}});
+  const context = {filterKey:'company-and-filters',rows:Array.from({length:8},(_,i)=>({id:41+i,filename:`sample-${i}.jpg`}))};
+  await h.review.openReview(41,{sample:true,browseIds:context.rows.map(row=>row.id),sampleBrowseContext:context});
+  for(let i=0;i<7;i++) await h.$('#review-browse-next').emit('click');
+  assert.equal(h.state.review.current.id,48);
+  if(exit==='close') h.review.closeModal();
+  if(exit==='escape') await h.dialog.emit('cancel');
+  if(exit==='back') {h.location.hash='#samples';h.navigation.routePage();}
+  await settle();
+  assert.deepEqual(anchors.at(-1),{filename:'sample-7.jpg',offset:7,filterKey:'company-and-filters'});
+  assert.equal(h.dialog.open,false);
+  assert.equal(h.state.review.sampleBrowseContext,null);
+});
+
+test('pending sample browsing cannot replace the last successfully opened library return target', async () => {
+  const h = harness({hash:'#samples'}), anchors=[];
+  h.navigation.showPage('samples'); h.review.initialize();
+  h.behavior.loadSamples = async anchor=>anchors.push(anchor);
+  h.behavior.api = async()=>({id:41,filename:'one.jpg',fields:{}});
+  const context={filterKey:'scope',rows:[{id:41,filename:'one.jpg'},{id:42,filename:'two.jpg'}]};
+  await h.review.openReview(41,{sample:true,browseIds:[41,42],sampleBrowseContext:context});
+  let resolve;
+  h.behavior.api=()=>new Promise(done=>{resolve=done;});
+  const moving=h.$('#review-browse-next').emit('click');
+  h.review.closeModal();
+  resolve({id:42,filename:'two.jpg',fields:{}}); await moving;
+  assert.equal(anchors.at(-1).filename,'one.jpg');
+  assert.equal(h.dialog.open,false);
 });

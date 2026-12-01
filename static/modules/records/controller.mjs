@@ -12,7 +12,7 @@ import {createOriginalPreview} from './original_preview.mjs';
 const FIXED_RECORD_PAGE_SIZE = 25;
 
 export function createRecords({
-  environment, ui, ReceiptWorkbench, recordsState, api, services = createApiClients(api), startReviewScope, retryOne,
+  environment, ui, ReceiptWorkbench, recordsState, api, services = createApiClients(api), startReviewScope, retryByScope,
   refreshVisibleResults, setBatchStep, openProcessHistory = () => {}, onDateChanged = () => {}, onSelectionChanged = () => {}
 }) {
   services = services && typeof services === 'object' ? services : createApiClients(api);
@@ -23,6 +23,7 @@ export function createRecords({
   let recordResetTimer;
   const searchState = {timer: null, composing: false};
   let tablePopover, tablePopoverAnchor;
+  const isActionMenuOpen = () => !!tablePopover?.matches('.record-action-menu');
   let bulkActionPending = false;
   const selection = createRecordSelection({
     recordsState, $, $$, canBulkConfirm: item => canBulkConfirm(item),
@@ -36,11 +37,12 @@ export function createRecords({
 
   const {renderRecords, showRecordEmptyState} = createRecordTable({
     environment, ui, recordsState, currentFilters, recordRow, toggleSelected,
-    startRecordsReview, openProcessHistory, deleteRecords, retryOne
+    startRecordsReview, openProcessHistory, deleteRecords
   });
   const {loadRecords, scheduleRecordSearch} = createRecordQuery({
     environment, ui, recordsState, services, searchState, syncColumnFilters, renderFilterChips,
-    closeMoreMenu: () => { if (tablePopover?.id === 'record-more-menu') closeTablePopover(); },
+    isActionMenuOpen,
+    closeMoreMenu: () => { if (isActionMenuOpen()) closeTablePopover(true); },
     updateSelectionToolbar, showRecordEmptyState, renderRecords
   });
 
@@ -54,6 +56,16 @@ export function createRecords({
     if (kind !== 'selected') scope.filters.include_processing = '1';
     if (recordsState.batchFilter) scope.label = scope.label.replace(recordsState.batchFilter, recordsState.batchLabel || '当前导入批次');
     return scope;
+  }
+  async function getBrowseContext(id, scope) {
+    const params = new URLSearchParams(scope?.filters || currentFilters());
+    if (scope?.kind === 'selected') params.set('ids', scope.ids.join(','));
+    params.set('include_processing', '1');
+    params.set('navigation', '1');
+    params.set('page_size', String(recordsState.recordPageSize));
+    const result = await services.records.list(params);
+    return {...result, filterKey: recordsState.recordFilterKey,
+      scope: scope || recordReviewScope(currentFilters(), 'filtered', [])};
   }
   async function startRecordsReview(kind = 'filtered', recordId) {
     if (searchState.composing || recordsState.recordLoading || searchState.timer) {
@@ -220,9 +232,46 @@ export function createRecords({
     tablePopover = popover; tablePopoverAnchor = anchor;
     popover.classList.remove('hidden'); anchor.setAttribute('aria-expanded', 'true');
     const rect = anchor.getBoundingClientRect();
-    popover.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - popover.offsetWidth - 12))}px`;
-    popover.style.top = `${Math.max(12, rect.bottom + popover.offsetHeight + 8 > window.innerHeight ? rect.top - popover.offsetHeight - 8 : rect.bottom + 8)}px`;
-    $('input,select,button', popover)?.focus();
+    const actions = popover.matches('.record-action-menu') ? anchor.closest('.record-row-actions') : null;
+    const left = actions ? actions.getBoundingClientRect().right - popover.offsetWidth : rect.left;
+    const gap = actions ? 4 : 8;
+    popover.style.left = `${Math.max(12, Math.min(left, window.innerWidth - popover.offsetWidth - 12))}px`;
+    popover.style.top = `${Math.max(12, rect.bottom + popover.offsetHeight + gap > window.innerHeight ? rect.top - popover.offsetHeight - gap : rect.bottom + gap)}px`;
+    const first = $('input:not(:disabled),select:not(:disabled),button:not([hidden]):not(:disabled)', popover);
+    (first || popover).focus();
+  }
+
+  function showRetryMenu(item, anchor) {
+    const menu = $('#record-retry-menu'), task = item.danzhengtong_task;
+    const stamps = task?.stamps;
+    const running = ['queued', 'running'].includes(item.processing_status) ? item.processing_status : '';
+    const runningScope = item.processing_job?.retry_scope;
+    const issues = (item.review_issues || []).filter(issue => issue.code === 'provider_failure');
+    const methods = issues.map(issue => issue.provider);
+    const failures = {
+      local: methods.some(method => method && !['qingtong', 'danzhengtong'].includes(method)),
+      qingtong: methods.includes('qingtong'),
+      danzhengtong_page: task?.page?.status === 'failed',
+      danzhengtong_seal: !!(stamps?.failed || stamps?.preparation_failed)
+    };
+    const active = {
+      danzhengtong_page: ['queued', 'uploading', 'submitting', 'waiting'].includes(task?.page?.status),
+      danzhengtong_seal: !!(stamps && (!stamps.prepared || stamps.queued || stamps.submitting || stamps.waiting))
+    };
+    for (const option of $$('[data-retry-scope]', menu)) {
+      const scope = option.dataset.retryScope;
+      const failed = failures[scope] || (item.processing_status === 'failed' && runningScope === scope);
+      let status = failed ? '上次失败' : '';
+      if (running && runningScope === scope) status = running === 'running' ? '运行中' : '排队中';
+      if (active[scope]) status = '运行中';
+      option.disabled = !!(task?.pending || running);
+      $('small', option).textContent = status;
+    }
+    const note = $('[data-retry-status]', menu);
+    note.hidden = !task?.pending && !running;
+    note.textContent = task?.pending ? '当前单证通任务结束后可重试' : '当前识别任务结束后可重试';
+    menu.dataset.recordId = String(item.id);
+    showTablePopover(menu, anchor);
   }
 
   function isRecordFilter(target) { return target.form === $('#filters') && !['hidden','reset','submit'].includes(target.type); }
@@ -348,42 +397,45 @@ export function createRecords({
         $('#calendar-toggle').click();
         return;
       }
-      const button = event.target.closest('[data-more-record]');
+      const button = event.target.closest('[data-record-retry-menu], [data-more-record]');
       if (!button) return;
-      $('#record-more-menu').dataset.recordId = button.dataset.moreRecord;
-      $('#record-more-menu').dataset.filename = button.dataset.moreFilename || '';
-      const item = recordsState.records.find(record => Number(record.id) === Number(button.dataset.moreRecord));
-      const jobId = item?.danzhengtong_job_id || '';
-      const remote = item?.danzhengtong_task;
-      for (const [selector, kind] of [['[data-menu-dzt-view]', 'view'], ['[data-menu-dzt-query]', 'query'], ['[data-menu-dzt-submit]', remote ? 'resubmit' : 'submit']]) {
+      const item = recordsState.records.find(record => Number(record.id) === Number(button.dataset.recordRetryMenu || button.dataset.moreRecord));
+      if (!item) return;
+      if (button.dataset.recordRetryMenu) return showRetryMenu(item, button);
+      const menu = $('#record-more-menu');
+      menu.dataset.recordId = button.dataset.moreRecord;
+      const processing = ['queued', 'running'].includes(item.processing_status);
+      $('[data-menu-delete]', menu).hidden = processing;
+      $('[data-menu-delete-divider]', menu).hidden = processing;
+      const jobId = item.danzhengtong_job_id || '';
+      const remote = item.danzhengtong_task;
+      for (const [selector, kind] of [['[data-menu-dzt-view]', 'view'], ['[data-menu-dzt-query]', 'query']]) {
         const action = $(selector);
         if (action) {
-          action.hidden = !jobId || (kind === 'view' && !remote)
-            || (kind === 'query' && !['waiting', 'received'].includes(remote?.status))
-            || (kind === 'resubmit' && !['failed', 'unknown', 'conflict', 'cancelled'].includes(remote?.status));
+          action.hidden = !jobId || !remote || (kind === 'query' && !remote.queryable && remote.status !== 'received');
           action.disabled = kind === 'query' && !!remote?.querying;
           action.dataset.dztJob = jobId; action.dataset.dztAction = kind;
         }
       }
-      if ($('[data-menu-dzt-submit]')) $('[data-menu-dzt-submit]').textContent = remote ? '重新提交单证通' : '提交单证通';
-      if ($('[data-menu-dzt-local]')) {
-        $('[data-menu-dzt-local]').hidden = !jobId;
-        $('[data-menu-dzt-local]').dataset.dztLocal = jobId;
-      }
-      showTablePopover($('#record-more-menu'), button);
+      showTablePopover(menu, button);
     });
-    for (const selector of ['[data-menu-dzt-view]', '[data-menu-dzt-query]', '[data-menu-dzt-submit]', '[data-menu-dzt-local]']) {
-      $(selector)?.addEventListener('click', closeTablePopover);
+    for (const selector of ['[data-menu-dzt-view]', '[data-menu-dzt-query]']) {
+      $(selector)?.addEventListener('click', () => closeTablePopover(true));
     }
     $('[data-menu-process]').addEventListener('click', () => {
       const menu = $('#record-more-menu'), id = Number(menu.dataset.recordId);
       const item = recordsState.records.find(record => Number(record.id) === id);
-      closeTablePopover();
-      openProcessHistory({resultId: id, filename: menu.dataset.filename || item?.filename || ''});
+      closeTablePopover(true);
+      openProcessHistory({resultId: id, filename: item?.filename || ''});
     });
-    $('[data-menu-retry]').addEventListener('click', () => {
-      const id = Number($('#record-more-menu').dataset.recordId);
-      closeTablePopover(); retryOne(id);
+    $('#record-retry-menu').addEventListener('click', async event => {
+      const option = event.target.closest('[data-retry-scope]');
+      if (!option || option.disabled) return;
+      const id = Number($('#record-retry-menu').dataset.recordId), anchor = tablePopoverAnchor;
+      closeTablePopover(true);
+      try {
+        if (await retryByScope(id, anchor, option.dataset.retryScope)) await refreshVisibleResults();
+      } catch (error) { toast(error.message, 'danger'); }
     });
     $('[data-menu-delete]').addEventListener('click', () => {
       const id = Number($('#record-more-menu').dataset.recordId);
@@ -428,5 +480,5 @@ export function createRecords({
 
   }
 
-  return {initialize, openOriginalPreview: originalPreview.open, loadRecords, recordRow, toggleSelected, selectCurrentPage, updateSelectionToolbar, bulkReview, deleteRecords, setImportDate, openDayRecords, changeImportDate, scheduleRecordSearch, getReviewScope, startRecordsReview, removeFilter, renderFilterChips, setDensity, clearAdditionalFilters, setPageSize};
+  return {getBrowseContext, initialize, openOriginalPreview: originalPreview.open, loadRecords, recordRow, toggleSelected, selectCurrentPage, updateSelectionToolbar, bulkReview, deleteRecords, setImportDate, openDayRecords, changeImportDate, scheduleRecordSearch, getReviewScope, startRecordsReview, removeFilter, renderFilterChips, setDensity, clearAdditionalFilters, setPageSize};
 }

@@ -11,6 +11,7 @@ export function createImports({
   const {document, window, FormData} = environment;
   const {$, $$, toast} = ui;
   const fileInput = $('#file-input'), folderInput = $('#folder-input'), dropZone = $('#drop-zone');
+  const scopedRetries = new Set();
 
   async function importFiles(selection, name) {
     if (importsState.batchRunning || importsState.importScanning) return toast('正在导入，请等待当前上传完成');
@@ -116,6 +117,30 @@ export function createImports({
     finally { if (button) button.disabled = false; }
   }
 
+  async function retryByScope(id, button, scope) {
+    if (scopedRetries.has(id)) return false;
+    scopedRetries.add(id);
+    const messages = {
+      qingtong: '本次重试会将这张完整回单发送至清瞳。',
+      danzhengtong_page: '本次重试会将这张回单的整页图片发送至单证通。',
+      danzhengtong_seal: '本次重试会将这张回单中的印章区域图片发送至单证通。'
+    };
+    try {
+      if (messages[scope] && !await confirmInline({environment, anchor: button, message: messages[scope]})) return false;
+      if (button) button.disabled = true;
+      await flushSettings();
+      await services.records.retry(id, {background: true, retry_scope: scope});
+      toast('已加入后台识别队列', 'success');
+      return true;
+    } catch (error) {
+      toast(error.message, 'danger');
+      return false;
+    } finally {
+      if (button) button.disabled = false;
+      scopedRetries.delete(id);
+    }
+  }
+
   async function bulkRetry() {
     if (!recordsState.selected.size) return toast('请先勾选回单', 'warning');
     const ids = [...recordsState.selected];
@@ -186,5 +211,5 @@ export function createImports({
 
   }
 
-  return {initialize, importFiles, startBatch, runBatch, runPool, retryOne, bulkRetry, setBatchStep, showImportDialog};
+  return {initialize, importFiles, startBatch, runBatch, runPool, retryOne, retryByScope, bulkRetry, setBatchStep, showImportDialog};
 }

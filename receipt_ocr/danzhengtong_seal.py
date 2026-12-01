@@ -138,10 +138,12 @@ def returned_image_target(item, artifact_dir, prefix=''):
 def _returned_artifact(item, data, artifact_dir, prefix, *, download_mode='inline'):
     index = item.get('index', 0)
     fields = normalize_seal_result(data.get('commitResult') or {})['fields']
+    region = item.get('region') or {}
     artifact = {'schema_version': 2, 'index': index, 'region_id': f'dzt-seal-{index}',
                 'provider': 'danzhengtong', 'source': '单证通印章专用场景', 'ocr_backend': '单证通',
+                'page_box': [region.get(key) for key in ('x', 'y', 'width', 'height')] if region else None,
                 'color': COLOR_CODES.get(fields['印章颜色'].strip().lower(), ''),
-                'input_color': item.get('color', ''), 'role': (item.get('region') or {}).get('role', ''),
+                'input_color': item.get('color', ''), 'role': region.get('role', ''),
                 'shape': fields['印章类型'], 'shape_code': SHAPE_CODES.get(fields['印章类型'].strip().lower(), ''),
                 'shape_source': '单证通印章专用场景', 'provider_color': fields['印章颜色'],
                 'provider_seal_type': fields['印章类型'], 'provider_text': fields['收货客户印章'],

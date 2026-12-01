@@ -227,6 +227,8 @@ def test_date_and_seal_receive_original_color_source_after_page_cleaning(tmp_pat
 
     def date_reader(path, *args, **options):
         check_original(path)
+        np.testing.assert_array_equal(
+            np.asarray(options['clean_page']), np.asarray(reader.inputs[0]))
         seen.append('date')
         return [], []
 

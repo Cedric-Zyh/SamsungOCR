@@ -137,9 +137,33 @@ def seal_candidates(result):
     return candidates
 
 
+def _apply_source_text_correction(result, standard, candidate):
+    """A manual standard edit verifies only its original, explicitly selected crop."""
+    if not standard or standard.get("recognized_source") != "manual":
+        return
+    requirement = str((result.get("fields") or {}).get("签章要求") or "")
+    result_id = result.get("id")
+    if (type(result_id) is not int or result_id <= 0
+            or result_id != standard.get("source_result_id")
+            or standard.get("source_kind", "receipt") != ("sample" if result.get("sample_center") else "receipt")
+            or not result.get("filename") or result["filename"] != standard.get("source_filename")
+            or candidate["id"] != standard.get("candidate_id")
+            or requirement_key(requirement) != requirement_key(standard.get("requirement"))):
+        return
+    text = standard.get("recognized")
+    if not isinstance(text, str) or not text.strip():
+        return
+    comparison = compare_seal_text_strict(requirement, [text], mismatch_over_partial=True)
+    candidate.update(ocr_recognized=candidate["recognized"], ocr_text_status=candidate["text_status"],
+                     recognized=comparison["recognized"], recognized_source="manual",
+                     text_status=comparison["status"], score=comparison["score"],
+                     text_match_message="此枚章采用加入标准章时人工校正的文字")
+
+
 def standard_comparison(result, standard):
     candidates = seal_candidates(result)
     for candidate in candidates:
+        _apply_source_text_correction(result, standard, candidate)
         candidate["shape_status"] = ("尚无参照" if standard is None else "未识别" if not candidate["shape"]
                                      else "匹配" if candidate["shape"] == standard["shape"] else "不匹配")
         candidate["color_status"] = ("尚无参照" if standard is None else "一致" if candidate["color"] == standard["color"] else "不同")
@@ -176,6 +200,8 @@ def _apply_standard_check(result, standard, *, preserve_confirmed=True):
         return result
     if matched:
         status, message = "匹配", "已找到一枚文字符合签章要求、形状符合标准章的客户印章"
+        if selected.get("recognized_source") == "manual":
+            message = "已采用此枚标准章人工校正的文字，文字与形状均匹配"
     elif selected and selected["shape_status"] == "不匹配" and not any(
             c["shape_status"] != "不匹配" and c["text_status"] != "不匹配"
             for c in comparison["candidates"]):

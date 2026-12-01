@@ -135,52 +135,48 @@
 .acceptance-rule > small { grid-column:2 / -1; color:var(--archive-muted); font-size:11px; line-height:1.7; }
 .acceptance-subheading { margin:18px 0 10px; padding-top:16px; border-top:1px solid var(--archive-soft-line); color:var(--archive-text); font-size:13px; }
 
-/* Data management groups each operation in a compact card with its own form. */
-#settings-data-panel .settings-data-grid { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); align-items:start; gap:18px; }
-#settings-data-panel .settings-card { min-width:0; margin:0; padding:22px; border:1px solid #dcd8cd; border-radius:8px; background:#f7f5ef; }
-#settings-data-panel .settings-section-heading { margin:0; }
-#settings-data-panel .setting-item-copy { gap:12px; }
+/* Both data cards share header, field, action and footer rows. */
+#settings-data-panel .settings-data-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px 18px; --data-control-height:40px; }
+#settings-data-panel .settings-data-grid > .settings-card {
+  display:grid; grid-row:span 4; grid-template-rows:auto auto 1fr auto; grid-template-rows:subgrid;
+  align-items:start; row-gap:16px; min-width:0; margin:0; padding:22px;
+  border:1px solid #dcd8cd; border-radius:8px; background:#f7f5ef;
+}
 #settings-data-panel .setting-item-icon { width:34px; height:34px; border-radius:8px; background:#e9ecdf; }
 #settings-data-panel .setting-item-icon svg { width:19px; height:19px; }
 #settings-data-panel .settings-card h2 { margin:0; font-size:15px; font-weight:600; line-height:1.5; }
 #settings-data-panel .settings-card .setting-item-copy p { margin:5px 0 0; color:var(--archive-muted); font-size:12px; line-height:1.75; }
-#settings-data-panel .bootstrap-data-actions { display:grid; gap:14px; max-width:420px; margin:22px 0 0 46px; }
-#settings-data-panel .bootstrap-scope-field { display:grid; gap:7px; min-width:0; }
-#settings-data-panel :is(.bootstrap-scope-field>label,.retention-form>label) { color:var(--archive-text); font-size:12px; font-weight:500; line-height:1.5; }
+#settings-data-panel .settings-data-field { display:grid; gap:7px; min-width:0; }
+#settings-data-panel .settings-data-field > label { color:var(--archive-text); font-size:12px; font-weight:500; line-height:1.5; }
 #settings-data-panel .bootstrap-scope-select { position:relative; min-width:0; }
-#settings-data-panel #bootstrap-scope { appearance:none; -webkit-appearance:none; display:block; width:100%; min-width:0; height:40px; margin:0; padding:9px 36px 9px 12px; border:1px solid #cdd0c2; border-radius:6px; background:#fdfcf8; color:var(--archive-ink); font:inherit; font-size:13px; line-height:20px; cursor:pointer; }
+#settings-data-panel #bootstrap-scope { appearance:none; -webkit-appearance:none; display:block; width:100%; min-width:0; height:var(--data-control-height); margin:0; padding:9px 36px 9px 12px; border:1px solid #cdd0c2; border-radius:6px; background:#fdfcf8; color:var(--archive-ink); font:inherit; font-size:13px; line-height:20px; cursor:pointer; }
 #settings-data-panel .bootstrap-scope-select>svg { position:absolute; right:13px; top:14px; width:12px; height:12px; fill:none; stroke:#727a66; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
 #settings-data-panel #bootstrap-scope:hover:not(:disabled) { border-color:#96a083; }
 #settings-data-panel #bootstrap-scope:focus-visible { border-color:#8b967b; outline:2px solid #626f4f30; outline-offset:2px; }
-#settings-data-panel .bootstrap-action-buttons { display:flex; align-items:center; flex-wrap:wrap; gap:10px; min-width:0; }
-#settings-data-panel .bootstrap-action-buttons :is(.primary-button,.secondary-button) { display:inline-flex; align-items:center; justify-content:center; flex:1 1 130px; gap:6px; height:40px; min-width:0; margin:0; padding:9px 12px; border:1px solid #cdd0c2; border-radius:6px; background:#fdfcf8; color:var(--archive-text); font:inherit; font-size:12px; font-weight:500; line-height:20px; white-space:nowrap; }
-#settings-data-panel .bootstrap-action-buttons button>svg { flex:none; width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
-#settings-data-panel .bootstrap-action-buttons .secondary-button:hover:not(:disabled) { border-color:#a6af97; background:var(--settings-olive-wash); color:var(--settings-olive); }
-#settings-data-panel :is(.bootstrap-action-buttons .primary-button,#save-retention-days) { border-color:#566347; background:#566347; color:#fbfaf7; }
-#settings-data-panel :is(.bootstrap-action-buttons .primary-button,#save-retention-days):hover:not(:disabled) { border-color:#46523a; background:#46523a; }
-#settings-data-panel .bootstrap-action-buttons [hidden] { display:none; }
-#settings-data-panel .bootstrap-data-help { max-width:420px; margin:18px 0 0 46px; padding-top:14px; border-top:1px solid var(--archive-soft-line); color:var(--archive-muted); font-size:11px; }
+#settings-data-panel .settings-data-actions { display:flex; justify-content:flex-end; align-items:center; flex-wrap:wrap; gap:10px; min-width:0; }
+#settings-data-panel .settings-data-actions button { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:var(--data-control-height); min-width:112px; margin:0; padding:9px 12px; border:1px solid #cdd0c2; border-radius:6px; background:#fdfcf8; color:var(--archive-text); font:inherit; font-size:12px; font-weight:500; line-height:20px; white-space:nowrap; }
+#settings-data-panel .settings-data-actions button > svg { flex:none; width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+#settings-data-panel .settings-data-actions .secondary-button:hover:not(:disabled) { border-color:#a6af97; background:var(--settings-olive-wash); color:var(--settings-olive); }
+#settings-data-panel .settings-data-actions .primary-button { border-color:var(--settings-olive); background:var(--settings-olive); color:#fbfaf7; }
+#settings-data-panel .settings-data-actions .primary-button:hover:not(:disabled) { border-color:#46523a; background:#46523a; }
+#settings-data-panel .settings-data-actions [hidden] { display:none; }
+#settings-data-panel .settings-data-footer { display:grid; gap:8px; min-width:0; padding-top:11px; border-top:1px solid var(--archive-soft-line); color:var(--archive-muted); font-size:11px; line-height:1.7; }
+#settings-data-panel .bootstrap-data-help { border:0; }
 #settings-data-panel .bootstrap-data-help>summary { display:flex; align-items:center; justify-content:space-between; gap:10px; width:100%; padding:0; color:var(--archive-text); font-size:11px; font-weight:400; line-height:1.7; list-style:none; cursor:pointer; }
 #settings-data-panel .bootstrap-data-help>summary::-webkit-details-marker { display:none; }
 #settings-data-panel .bootstrap-data-help>summary::after { content:"⌄"; flex:none; font-size:16px; line-height:1; }
 #settings-data-panel .bootstrap-data-help[open]>summary::after { transform:rotate(180deg); }
 #settings-data-panel .bootstrap-data-help p { margin:10px 0 0; color:var(--archive-muted); font-size:11px; line-height:1.8; }
-#settings-data-panel #bootstrap-status { margin:14px 0 0 46px; color:var(--archive-text); font-size:11px; line-height:1.7; overflow-wrap:anywhere; }
-#settings-data-panel #bootstrap-status:empty { display:none; }
-#settings-data-panel .retention-settings { display:block; }
-#settings-data-panel .retention-form { display:grid; gap:7px; min-width:0; max-width:420px; margin:22px 0 0 46px; color:var(--archive-text); font-size:12px; }
-#settings-data-panel .retention-controls { display:flex; align-items:center; gap:10px; min-width:0; }
-#settings-data-panel .retention-input-wrap { display:flex; align-items:center; flex:1; min-width:0; height:40px; border:1px solid #cdd0c2; border-radius:6px; background:#fdfcf8; }
+#settings-data-panel #bootstrap-status { margin:0; color:var(--archive-text); overflow-wrap:anywhere; }
+#settings-data-panel .retention-input-wrap { display:flex; align-items:center; min-width:0; height:var(--data-control-height); border:1px solid #cdd0c2; border-radius:6px; background:#fdfcf8; }
 #settings-data-panel .retention-input-wrap input { appearance:none; -webkit-appearance:none; -moz-appearance:textfield; display:block; width:100%; min-width:0; height:100%; margin:0; padding:9px 0 9px 12px; border:0; border-radius:6px; background:transparent; color:var(--archive-ink); font:inherit; font-size:13px; line-height:20px; font-variant-numeric:tabular-nums; }
 #settings-data-panel .retention-input-wrap input::-webkit-inner-spin-button,#settings-data-panel .retention-input-wrap input::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
 #settings-data-panel .retention-input-wrap:focus-within { border-color:#8b967b; outline:2px solid #626f4f30; outline-offset:2px; }
 #settings-data-panel .retention-input-wrap input:focus-visible { outline:none; }
 #settings-data-panel .retention-input-wrap>span { flex:none; padding:0 12px 0 8px; color:var(--archive-muted); font-size:12px; }
-#settings-data-panel #save-retention-days { display:inline-flex; align-items:center; justify-content:center; flex:none; gap:6px; height:40px; min-width:104px; padding:9px 12px; border-width:1px; border-style:solid; border-radius:6px; font:inherit; font-size:12px; font-weight:500; line-height:20px; white-space:nowrap; }
-#settings-data-panel #save-retention-days>svg { flex:none; width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
-#settings-data-panel #retention-range { margin-top:3px; color:var(--archive-muted); font-size:11px; line-height:1.7; }
-#settings-data-panel .retention-save-status { color:var(--archive-success); font-size:11px; line-height:1.7; overflow-wrap:anywhere; }
-#settings-data-panel .retention-save-status:empty { display:none; }
+#settings-data-panel #retention-range { font-size:inherit; }
+#settings-data-panel .retention-save-status { color:var(--archive-success); overflow-wrap:anywhere; }
+#settings-data-panel .settings-data-footer [role="status"]:empty { display:none; }
 #settings-data-panel .retention-save-status[data-tone="error"] { color:var(--archive-danger); }
 #settings-data-panel .settings-runtime { margin:22px 0 0; padding:17px 0 0; border:0; border-top:1px solid var(--archive-soft-line); color:var(--archive-muted); }
 #settings-data-panel .settings-runtime>summary { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; padding:0; font-size:12px; font-weight:400; list-style:none; cursor:pointer; }
@@ -193,6 +189,7 @@
 
 @media(max-width:1100px) {
   #settings-data-panel .settings-data-grid { grid-template-columns:minmax(0,1fr); }
+  #settings-data-panel .settings-data-grid > .settings-card { grid-row:auto; grid-template-rows:auto; }
   .settings-tabs-bar { gap:16px; padding:0 20px; }
   .settings-tabs { gap:22px; }
   .settings-auto-save-panel { max-width:300px; }
@@ -219,8 +216,7 @@
   .settings-page .setting-select-wrap { margin-left:46px; max-width:260px; }
 }
 @media(max-width:480px) {
-  #settings-data-panel .settings-card { padding:18px 16px; }
-  #settings-data-panel :is(.bootstrap-data-actions,.bootstrap-data-help,.retention-form,#bootstrap-status) { margin-left:0; }
+  #settings-data-panel .settings-data-grid > .settings-card { padding:18px 16px; }
   #settings-data-panel .settings-runtime>div { grid-template-columns:minmax(0,1fr); gap:12px; }
   .settings-tabs-bar { padding:0 16px; }
   .settings-tabs { gap:22px; }

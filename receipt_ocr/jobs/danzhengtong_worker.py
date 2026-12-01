@@ -3,6 +3,7 @@ from dataclasses import replace
 import hashlib
 import json
 import logging
+from pathlib import Path
 import sqlite3
 import threading
 from time import perf_counter
@@ -122,6 +123,8 @@ class DanzhengtongWorker(SealRequests):
 
 
     def _submit(self, task):
+        from ..application.danzhengtong_input import locate_signing_area, prepare_signing_area, uses_signing_area
+        from ..application.saved_footer import saved_footer_evidence, saved_page_rows
         from ..danzhengtong_errors import safe_error_text
         from ..runtime.calls import RecognitionCalls, capture_recognition_calls, recognition_call
         from ..runtime.progress import model_stage
@@ -131,7 +134,40 @@ class DanzhengtongWorker(SealRequests):
         client._validate_credentials()
         job = self.store.get(task['job_id'])
         source = self.service.source_for(job)
-        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        source_bytes = source.read_bytes()
+        digest = hashlib.sha256(source_bytes).hexdigest()
+        requirement = self.store.page_seal_requirement(job, digest)
+        standard = self.store.standards_database.get_seal_standard(requirement) if requirement else None
+        preprocessed_page = self.service.printed_page_for(
+            job, source, source_bytes, digest, red_only=(standard or {}).get('color') == 'red')
+        upload_input = preprocessed_page
+        del source_bytes
+        upload_name = Path(job['filename']).with_suffix('.png').name
+        signing_area = uses_signing_area(json.loads(task['plan_json']))
+        action = '签收区日期识别' if signing_area else '整页单证识别'
+        if signing_area:
+            branch = json.loads(job['branch_snapshot_json'] or '{}')
+            snapshot = branch.get('snapshot') or {}
+            footer, rows = {}, []
+            if snapshot.get('source_hash') == digest:
+                evidence, base = snapshot.get('evidence'), branch.get('base')
+                footer = saved_footer_evidence(snapshot.get('context'), evidence, base)
+                rows = saved_page_rows(evidence) or saved_page_rows(base)
+            try:
+                anchor_y, required, rows = locate_signing_area(
+                    upload_input,
+                    anchor_y=(footer.get('anchor') or {}).get('y') if footer.get('present') else None,
+                    rows=rows)
+                upload_input, layout = prepare_signing_area(upload_input, upload_input.parent, anchor_y, rows=rows)
+            except Exception as exc:
+                error = f'签收区准备失败：{safe_error_text(exc, client.settings)}'
+                page.update(fail_submission(error, submitted=False), input_kind='signing_area', local_required_date='')
+                self._finish_page(task, state, source_hash=digest)
+                return
+            page.update(input_kind='signing_area', local_required_date=required)
+            upload_name = f'{Path(upload_name).stem}-signing-area.png'
+        artifact_dir = upload_input.parent
+        artifact_prefix = f'/files/artifacts/{artifact_dir.name}'
         previous = json.loads(task['recognition_call_json'] or '{}')
         transport = previous.get('transport') or {
             'upload_seconds': None, 'submit_seconds': None, 'query_seconds': 0.0, 'query_count': 0,
@@ -146,12 +182,16 @@ class DanzhengtongWorker(SealRequests):
             transport = {**transport, 'complete': False, 'request_seconds': None,
                          '_unmeasured_phases': sorted(unknown)}
         transport['phase'] = 'uploading'
+        inputs = RecognitionCalls(source, artifact_dir, artifact_prefix)
         call = {'stage': 'routing', 'stage_label': '整页文字与版式', 'method': 'danzhengtong',
-                'method_label': '单证通', 'action': '整页单证识别', 'input_name': job['filename'],
+                'method_label': '单证通', 'action': action,
                 'started_at': transport['started_at'], 'seconds': None, 'timing_recorded': True,
                 'recognition_invoked': False, 'transport': transport,
-                **RecognitionCalls(source).input_metadata(source)}
-        call['input_name'] = job['filename']
+                **inputs.input_metadata(upload_input)}
+        if signing_area:
+            call['preprocessed_page_url'] = inputs.input_metadata(preprocessed_page).get('image_url', '')
+            call['input_layout'] = layout
+        call['input_name'] = upload_name
         page.update(begin_upload())
         if not self._save_seals(task, state, environment_json=json.dumps(settings_identity(client.settings)),
                                 source_hash=digest, recognition_call_json=json.dumps(call, ensure_ascii=False)):
@@ -161,7 +201,7 @@ class DanzhengtongWorker(SealRequests):
         upload_started_at = trace_timestamp()
         upload_started = perf_counter()
         try:
-            uploaded = client.upload_file(source, file_name=job['filename'])
+            uploaded = client.upload_file(upload_input, file_name=upload_name)
         except Exception as exc:
             call = record_transport_phase(call, task, 'upload', perf_counter() - upload_started,
                                           trace_timestamp(), terminal=True,
@@ -181,12 +221,13 @@ class DanzhengtongWorker(SealRequests):
         submit_started = None
         submit_started_at = None
         try:
-            with capture_recognition_calls(source) as captured, model_stage('routing', 'danzhengtong'):
-                with recognition_call('danzhengtong', '整页单证识别', source):
+            with capture_recognition_calls(source, artifact_dir, artifact_prefix) as captured, \
+                    model_stage('routing', 'danzhengtong'):
+                with recognition_call('danzhengtong', action, upload_input):
                     submit_started_at = trace_timestamp()
                     submit_started = perf_counter()
                     try:
-                        body = client.submit(job['filename'], uploaded['fileId'])
+                        body = client.submit(upload_name, uploaded['fileId'])
                     finally:
                         submit_seconds = round(max(0, perf_counter() - submit_started), 4)
                         submit_finished_at = trace_timestamp()
@@ -196,7 +237,7 @@ class DanzhengtongWorker(SealRequests):
             if submit_started is None:
                 raise  # No request was attempted; retain the durable upload record.
             call = {**call, **(measured or {}), 'recognition_invoked': bool(measured),
-                    'input_name': job['filename'], 'seconds': submit_seconds if measured else None}
+                    'input_name': upload_name, 'seconds': submit_seconds if measured else None}
             call = record_transport_phase(call, task, 'submit', submit_seconds, submit_finished_at, terminal=True,
                                           started_at=submit_started_at, status='failed')
             page.update(fail_submission(safe_error_text(exc, client.settings), submitted=True,
@@ -204,7 +245,7 @@ class DanzhengtongWorker(SealRequests):
             self._finish_page(task, state, recognition_call_json=json.dumps(call, ensure_ascii=False))
             return
         call = {**call, **captured.snapshot()['calls'][0], 'recognition_invoked': True,
-                'input_name': job['filename'], 'timing_recorded': True, 'seconds': submit_seconds}
+                'input_name': upload_name, 'timing_recorded': True, 'seconds': submit_seconds}
         call = record_transport_phase(call, task, 'submit', submit_seconds, submit_finished_at,
                                       started_at=submit_started_at)
         # Persist the provider's accepted ID before doing any GET or local work.
@@ -219,9 +260,10 @@ class DanzhengtongWorker(SealRequests):
         page = state['page']
         job = self.store.get(task['job_id'])
         call = remote_call(task, job['filename'])
+        recheck = page.get('retry_check', False)
         observed = now_iso()
         timeout = finish_query(submitted_at=task['submitted_at'], observed_at=observed, completed=False)
-        if timeout['status'] == 'failed':
+        if timeout['status'] == 'failed' and not recheck:
             page.update(timeout)
             self._finish_seal_step(task, state, recognition_call_json=json.dumps(
                 finish_wait_timeout(call, observed, timeout['error']), ensure_ascii=False))
@@ -263,6 +305,9 @@ class DanzhengtongWorker(SealRequests):
             if commit is not None and not isinstance(commit, dict):
                 raise ValueError('单证通查询返回的 commitResult 格式错误')
             if commit:
+                page.pop('retry_check', None)
+                if recheck:
+                    call.pop('error', None)
                 page.update(finish_query(submitted_at=task['submitted_at'],
                                          observed_at=now_iso(), completed=True))
                 self._finish_seal_step(task, state, result_json=json.dumps(data, ensure_ascii=False),
@@ -273,10 +318,20 @@ class DanzhengtongWorker(SealRequests):
         except Exception as exc:
             error = safe_error_text(exc, getattr(locals().get('client'), 'settings', None))
         observed = now_iso()
+        if recheck and not error:
+            page.clear()
+            page.update(status='queued', error='', next_query_at='')
+            self._finish_seal_step(task, state, req_uuid='', file_id='', submitted_at='',
+                                   submission_json='{}', result_json='{}', recognition_call_json='{}',
+                                   query_count=0, last_query_at=observed)
+            return
+        page.pop('retry_check', None)
         page.update(finish_query(submitted_at=task['submitted_at'], observed_at=observed,
                                  completed=False, error=error))
         encoded = measured_call()
         if page['status'] == 'failed':
+            if recheck and error:
+                page['error'] = error
             encoded = json.dumps(finish_wait_timeout(json.loads(encoded), observed, page['error']), ensure_ascii=False)
         self._finish_seal_step(task, state, last_query_at=observed,
             query_count=task['query_count'] + int(started is not None), recognition_call_json=encoded)
@@ -320,7 +375,7 @@ class DanzhengtongWorker(SealRequests):
             urls = (child.get('result') or {}).get('imgUrls')
             if (child.get('status') in {'completed', 'received'} and isinstance(urls, list)
                     and any(isinstance(url, str) and url for url in urls)):
-                child['image_download'] = {'status': 'queued' if download_images else 'disabled'}
+                child.setdefault('image_download', {'status': 'queued' if download_images else 'disabled'})
         if not self._save_seals(task, state, recognition_call_json=json.dumps(page_call, ensure_ascii=False)):
             return
         page = state['page']
@@ -329,6 +384,14 @@ class DanzhengtongWorker(SealRequests):
                  'submission': json.loads(task['submission_json']), 'result': json.loads(task['result_json']),
                  'query': {'attempts': (page_call.get('transport') or {}).get('query_count', task['query_count']),
                            'status': page['status']}}
+        if page.get('input_kind') == 'signing_area':
+            trace.update(input_kind='signing_area', local_required_date=page.get('local_required_date', ''))
+            if task.get('file_id') and page_call.get('image_url'):
+                trace.update(input_url=page_call['image_url'], input_layout=page_call.get('input_layout'))
+            if page_call.get('preprocessed_page_url'):
+                trace['preprocessed_page_url'] = page_call['preprocessed_page_url']
+        elif task.get('file_id') and page_call.get('image_url'):
+            trace.update(input_kind='full_page', input_url=page_call['image_url'])
         seal_remote = None
         if state.get('seal_required'):
             directory, prefix = self._seal_storage(task)
@@ -342,10 +405,12 @@ class DanzhengtongWorker(SealRequests):
                            'preparation_error': state.get('preparation_error', '')}
         if not state.get('page_required'):
             trace = None
+        scoped_retry = options.get('_record_retry_scope')
         combined = combine_saved(self.service.source_for(job), job['filename'], snapshot, remote=trace,
                                  remote_seal=seal_remote,
-                                 preserve_provider_checks=bool(options.get('_preserve_provider_results')))
-        if options.get('_preserve_provider_results'):
+                                 preserve_provider_checks=bool(options.get('_preserve_provider_results') or scoped_retry),
+                                 remote_plan=plan if scoped_retry else None)
+        if options.get('_preserve_provider_results') or scoped_retry and snapshot.get('retained_variants'):
             from ..application.retained_providers import merge_retained_result
             combined = merge_retained_result(branch, combined)
         from ..domain.seal_standards import apply_standard_check

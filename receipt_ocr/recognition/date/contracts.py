@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from enum import Enum
+from PIL import Image
 from receipt_ocr.domain.ocr import TextObservation
 
 
@@ -128,6 +129,7 @@ class DateCropRun:
     custom_words: list[str] = field(default_factory=list)
     inputs: list[PreparedDateInput] = field(default_factory=list)
     reads: list[DateRead] = field(default_factory=list)
+    clean_page: Image.Image | None = None
 
 
 @dataclass

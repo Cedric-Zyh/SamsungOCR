@@ -2,6 +2,7 @@ import {escapeHtml} from '../core/ui.mjs';
 import {workbenchAttention} from './presentation.mjs';
 import {selectionKey, overviewStatus} from './overview.mjs';
 import {remoteAction} from './danzhengtong.mjs';
+import {danzhengtongBranchBadges} from './danzhengtong_status.mjs';
 
 export function renderTaskEmpty(items, {filters, search = '', ReceiptWorkbench}) {
   const hasResults = items.some(item => overviewStatus(item, ReceiptWorkbench) === 'completed');
@@ -26,11 +27,12 @@ export function renderTaskCard(item, {ReceiptWorkbench, importsState, progressSt
   else if (status === 'queued') actions = button('data-job-prioritize', job.id, job.priority ? '已优先安排' : '优先处理') + button('data-job-withdraw', job.id, '取消排队');
   else if (status === 'failed') actions = job?.status === 'failed' ? button('data-job-retry', job.id, '重试', true) : button('data-work-retry', item.id, '重试', true);
   if (job && ['running', 'failed'].includes(status)) actions += `<button type="button" class="text-button" data-process-job="${escapeHtml(job.id)}" data-filename="${escapeHtml(item.filename)}">查看步骤 →</button>`;
-  if (job?.danzhengtong) actions += remoteAction(job, {disabled: busy});
+  const branches = danzhengtongBranchBadges(job?.danzhengtong);
+  if (job?.danzhengtong) actions += remoteAction(job, {disabled: busy, showStatus: !branches || !job.danzhengtong.pending});
   if (job?.danzhengtong?.pending && item.id && status === 'completed') actions += button('data-work-view', item.id, '查看已有结果');
   const details = detail.secondary ? `<p class="task-card-detail">${escapeHtml(detail.secondary)}</p>` : '';
   return `<article class="task-card task-card-${status}" data-task-job="${escapeHtml(job?.id || '')}">
     <div class="task-card-heading"><input type="checkbox" data-work-select="${escapeHtml(key)}" aria-label="选择 ${escapeHtml(item.filename)}" ${selected.has(key) ? 'checked' : ''} ${busy || !selectable(item) ? 'disabled' : ''}><strong title="${escapeHtml(item.filename)}">${escapeHtml(item.filename)}</strong><span class="task-status">${labels[status] || '已结束'}</span></div>
-    <p class="task-card-step">${status === 'running' && job?.progress?.stage !== 'paused' ? '<i class="status-pulse" aria-hidden="true"></i>' : ''}${escapeHtml(detail.primary)}</p>${details}
+    <p class="task-card-step">${status === 'running' && job?.progress?.stage !== 'paused' ? '<i class="status-pulse" aria-hidden="true"></i>' : ''}${escapeHtml(detail.primary)}</p>${details}${branches}
     <div class="task-card-actions">${actions}${status !== 'running' ? `<details class="task-card-more"><summary aria-label="更多任务操作">···</summary>${button('data-work-delete', key, '删除任务')}</details>` : ''}</div></article>`;
 }

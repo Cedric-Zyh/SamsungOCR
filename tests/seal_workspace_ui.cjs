@@ -17,6 +17,23 @@ function fixture() {
     ]};
 }
 
+test('round recovery previews the adopted ring while preserving purpose and the old processed image', () => {
+  const item = {original_url: '/files/artifacts/test/original.png',
+    color_isolated_oriented_url: '/files/artifacts/test/oriented.png',
+    combined_text: '旧的混合文字', unwrapped_url: '/files/artifacts/test/recovered.png',
+    unwrapped_text: '深圳测试有限公司福州仓库', round_type_band_text: '收货专用章(2)',
+    round_ring_recovery: {status: 'adopted', border_url: '/files/artifacts/test/border.png'}};
+  const before = structuredClone(item), model = sealWorkspaceModel(item);
+  assert.equal(model.preferred, '/files/artifacts/test/recovered.png?preview=rgb');
+  assert.equal(model.processed, '/files/artifacts/test/oriented.png');
+  assert.equal(model.status, '校准结果已采用');
+  assert.equal(model.text, '深圳测试有限公司福州仓库 收货专用章(2)');
+  assert.equal(model.fields.find(field => field.label === '印章编号').value, '(2)');
+  assert.deepEqual(item, before);
+  item.round_ring_recovery.status = 'not_adopted';
+  assert.equal(sealWorkspaceModel(item).preferred, '/files/artifacts/test/oriented.png');
+});
+
 function multipleSeals() {
   return {processing_artifacts: {seals: [
     {index: 0, color: 'red', original_url: '/files/first-original.png', color_isolated_oriented_url: '/files/first-processed.png',
@@ -41,6 +58,22 @@ test('the saved comparison winner selects the second physical seal despite overl
   assert.equal(selected, 1);
   assert.equal(sealWorkspaceModel(items[selected]).preferred, '/files/second-processed.png');
   assert.deepEqual(record, before);
+});
+
+test('merged stamp readings cannot borrow a location or aligned derivative from another crop', () => {
+  const record = {preview_url: '/files/page.jpg', processing_artifacts: {seals: [
+    {index: 0, color: 'red', original_url: '/files/first.jpg'},
+    {index: 0, color: 'red', original_url: '/files/other.jpg', color_isolated_url: '/files/other-color.png', page_box: [.5, .8, .2, .1]},
+    {index: 1, color: 'blue', original_url: '/files/crop.jpg', color_isolated_url: '/files/color.png',
+      color_isolated_oriented_url: '/files/rotated.png', page_box: [.12, .5, .25, .1]},
+  ]}};
+  const [first, second] = sealWorkspaceArtifacts(record).map(sealWorkspaceModel);
+  assert.equal(first.pageUrl, undefined);
+  assert.deepEqual(first.comparison, []);
+  assert.equal(second.pageUrl, '/files/page.jpg');
+  assert.deepEqual(second.location, [.12, .5, .25, .1]);
+  assert.deepEqual(second.comparison, ['/files/crop.jpg', '/files/color.png']);
+  assert.equal(second.preferred, '/files/rotated.png');
 });
 
 test('saved comparison scores and selected text retain the closest available stamp without inventing a match', () => {

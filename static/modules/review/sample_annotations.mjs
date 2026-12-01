@@ -74,7 +74,7 @@ export function syncSampleDate(ui, root) {
 
 export function renderSampleAnnotations(ui, reviewState, truth, root) {
   const {$} = ui, entry = truth.entry || {}, current = reviewState.current || {};
-  const history = truth.history || [], savedBefore = history.length > 0;
+  const history = truth.history || [], savedBefore = history.some(row => row.action !== '单证通自动标注签收日期');
   const prefill = {inputs: new Set(), note: $('[data-truth-prefill-note]', root)};
   const setValue = (name, value, fromRecognition = false) => {
     const input = $(`[name=${name}]`, root);
@@ -108,7 +108,8 @@ export function renderSampleAnnotations(ui, reviewState, truth, root) {
   updatePrefillNote(prefill);
   $('[name=human_note]', root).value = entry.human_note ?? reviewState.current?.human_note ?? '';
   renderProblemAnnotations(ui, truth, root);
-  $('[data-truth-status]', root).textContent = '可编辑';
+  $('[data-truth-status]', root).textContent = entry.date_annotation_source === 'danzhengtong'
+    ? '单证通已标注日期 · 待核对' : '可编辑';
   $('[data-sample-annotations]', root).disabled = false;
   $('[data-save-sample]', root).disabled = false;
   syncSampleDate(ui, root);

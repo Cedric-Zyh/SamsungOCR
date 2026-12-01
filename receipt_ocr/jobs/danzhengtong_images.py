@@ -5,7 +5,6 @@ restarting resumes pending downloads without uploading or recognizing again.
 """
 from copy import deepcopy
 import json
-from pathlib import Path
 import threading
 
 from ..persistence.recognition_calls import trace_timestamp
@@ -135,8 +134,8 @@ class ReturnedImageWorker:
             return True
         from ..danzhengtong import Settings
         from ..danzhengtong_seal import _returned_artifact
-        directory = Path(self.service.documents.artifact_dir) / ('dzt-' + task['id'])
-        prefix = '/files/artifacts/dzt-' + task['id']
+        from .danzhengtong_seals import seal_storage
+        directory, prefix = seal_storage(self.service, task)
         enabled = Settings.load().download_seal_images
         download = {'status': 'running', 'started_at': trace_timestamp()} if enabled else {'status': 'disabled'}
         if enabled:

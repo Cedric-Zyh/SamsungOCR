@@ -82,11 +82,14 @@ def attach_danzhengtong_tasks(connection, items):
         chunk = ids[offset:offset + 500]
         placeholders = ','.join('?' for _ in chunk)
         columns = ','.join('d.' + key for key in PUBLIC_COLUMNS.split(','))
-        rows = connection.execute(f'''SELECT j.id local_job_id,COALESCE(j.result_id,j.target_result_id) receipt_id,{columns}
+        rows = connection.execute(f'''SELECT j.id local_job_id,COALESCE(j.result_id,j.target_result_id) receipt_id,
+            json_extract(j.payload_json,'$._record_retry_scope') retry_scope,{columns}
             FROM recognition_jobs j LEFT JOIN danzhengtong_jobs d ON d.job_id=j.id AND d.active=1
             WHERE COALESCE(j.result_id,j.target_result_id) IN ({placeholders}) ORDER BY j.rowid''', chunk)
         for row in rows:
             item = by_id[row['receipt_id']]
+            if row['retry_scope'] and not row['id'] and item.get('danzhengtong_task'):
+                continue
             item['danzhengtong_job_id'] = row['local_job_id']
             item['danzhengtong_task'] = remote_public(row) if row['id'] else None
     return items

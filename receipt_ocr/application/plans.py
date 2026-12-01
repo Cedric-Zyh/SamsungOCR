@@ -18,6 +18,7 @@ from ..domain.printed_field_selection import canonical_printed_field
 from ..domain.results import StageOutcome
 from ..domain.decision_provenance import record_evaluation, PROVENANCE_KEY
 from .document_evidence import selected_document_fields
+from .danzhengtong_input import uses_signing_area
 from .snapshots import DocumentSnapshot
 
 SEAL_PROVIDERS = frozenset(item.id for item in PROVIDERS.of_kind("local_seal"))
@@ -109,13 +110,17 @@ def _overlap_danzhengtong_requests(context, config, kwargs):
     if not needs_page and not needs_seal:
         yield {}
         return
-    source, filename = context.source, getattr(context, 'filename', Path(context.source).name)
+    source = context.source
+    signing_area = uses_signing_area(config)
 
     def fetch_page():
-        from ..danzhengtong import Client
-        with model_stage('routing', 'danzhengtong', channel='parallel', message='并行上传与整页单证识别'), \
+        from ..danzhengtong import Client, recognize_document
+        message = '上传签收区并识别日期' if signing_area else '并行上传与整页单证识别'
+        with model_stage('routing', 'danzhengtong', channel='parallel', message=message), \
                 provider_scope({'danzhengtong'}):
-            fixture, trace = Client().recognize(source, file_name=filename)
+            fixture, trace = recognize_document(context, Client(), signing_area=signing_area,
+                                                artifact_dir=kwargs.get('artifact_dir'),
+                                                artifact_url_prefix=kwargs.get('artifact_url_prefix', ''))
             return {'fixture': fixture, 'trace': trace}
 
     def fetch_seals(directory, prefix):
@@ -135,7 +140,10 @@ def _overlap_danzhengtong_requests(context, config, kwargs):
         # The pool shuts down before a temporary input directory disappears.
         pool = resources.enter_context(ThreadPoolExecutor(max_workers=2, thread_name_prefix='receipt-dzt'))
         futures = {'seal_artifact_dir': directory, 'seal_artifact_url_prefix': prefix}
-        if needs_page:
+        if signing_area:
+            # A local route already selected by the plan can supply the anchor.
+            futures['start_page'] = lambda: pool.submit(copy_context().run, fetch_page)
+        elif needs_page:
             futures['page'] = pool.submit(copy_context().run, fetch_page)
         if needs_seal:
             futures['seal'] = pool.submit(copy_context().run, fetch_seals, directory, prefix)
@@ -152,10 +160,8 @@ def _recognize_stages(analyzer, context, config, previous_fields, kwargs):
     # An optional additional OCR read is authorized here.  The seal stage
     # itself remains provider-neutral and never knows how the reader runs.
     seal_secondary_readers = secondary_read_providers_for_plan(config)
-    # The remote image request needs no printed fields. Start its network I/O
-    # before page OCR; routing and field comparison stay on the main thread.
-    # A failed provider cannot prevent another selected reader supplying page
-    # evidence, and a later routing rejection still prevents using its result.
+    # Full-page and seal requests can overlap local routing. The signing area
+    # can reuse the routing anchor once it is available.
     methods = list(
         dict.fromkeys(
             method
@@ -175,6 +181,8 @@ def _recognize_stages(analyzer, context, config, previous_fields, kwargs):
                     break
             except Exception:
                 continue  # The selected stage records its own failure below.
+        if 'start_page' in dzt_futures:
+            dzt_futures['page'] = dzt_futures['start_page']()
         for stage in STAGES:
             for method in config[stage]:
                 dedicated_seal = stage == "seal" and method in SEAL_PROVIDERS
@@ -243,6 +251,10 @@ def _recognize_stages(analyzer, context, config, previous_fields, kwargs):
                                         danzhengtong_cache.update(dzt_futures['page'].result())
                                     except Exception as exc:
                                         danzhengtong_cache['error'] = str(exc)
+                                if stage == 'date' and not request_fields.get('要求到货'):
+                                    required = (danzhengtong_cache.get('trace') or {}).get('local_required_date')
+                                    if required:
+                                        previous_fields['要求到货'] = request_fields['要求到货'] = required
                                 result = stage_result(context, stage, danzhengtong_cache, request_fields)
                         else:
                             if stage == "seal":
@@ -279,7 +291,9 @@ def run_configured(analyzer, source, preview_path=None, *, config=None, previous
     report_plan(config)
     previous_fields = deepcopy(previous_fields or {})
     context = DocumentContext(source, filename=kwargs.get("filename"),
-                              text_recognizer=getattr(analyzer, "text_recognizer", None))
+                              text_recognizer=getattr(analyzer, "text_recognizer", None),
+                              printed_page_file=kwargs.get("printed_page_file"),
+                              danzhengtong_red_only=kwargs.get("danzhengtong_red_only", False))
     with context.image_scope(), text_recognizer_scope(context.text_recognizer):
         results, errors, output, previous_fields = _recognize_stages(
             analyzer, context, config, previous_fields, kwargs

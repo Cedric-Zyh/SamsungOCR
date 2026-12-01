@@ -52,6 +52,57 @@ def test_statistics_evaluates_each_date_and_remote_seal_without_borrowing_the_co
     assert result == before
 
 
+def test_seal_timeout_does_not_override_saved_date_results():
+    result = multi_source_result()
+    result['recognition_variants']['date'][0]['details']['date_check'] = {'actual': '', 'status': '未识别'}
+    result['recognition_variants']['seal'][1]['error'] = '印章识别超时'
+    task = {**job(result, plan=MULTI_SOURCE_PLAN, status='failed'), 'error_message': '印章识别超时'}
+
+    row = evaluate_sample('one.png', TRUTH, task)
+
+    assert row['job_status'] == 'failed'
+    assert row['date']['state'] == '正确'
+    assert row['dates']['local:paddle_v6']['state'] == '未识别'
+    assert row['dates']['danzhengtong']['state'] == '错误'
+    assert row['seals']['danzhengtong']['state'] == '失败'
+
+
+@pytest.mark.parametrize('job_status', ['failed', 'succeeded'])
+def test_only_danzhengtong_seal_fails_when_one_of_its_requests_times_out(job_status):
+    result = multi_source_result()
+    result['overall'] = '识别失败' if job_status == 'failed' else '需人工复核'
+    result['recognition_variants']['seal'][1]['details']['seal_check'] = reading()
+    result['recognition_variants']['seal'].append(remote())
+    result['danzhengtong_seal'] = {'mode': 'real', 'status': 'completed', 'requests': [
+        {'status': 'completed'}, {'status': 'failed', 'error': '单证通印章超时'}]}
+    plan = {**MULTI_SOURCE_PLAN, 'seal': [*MULTI_SOURCE_PLAN['seal'], 'qingtong']}
+    task = job(result, plan=plan, status=job_status)
+    if job_status == 'failed':
+        task['error_message'] = '单证通印章超时'
+
+    seals = evaluate_sample('one.png', TRUTH, task)['seals']
+
+    assert seals['qingtong_template']['state'] == '正确'
+    assert seals['qingtong_ocr']['state'] == '错误'
+    assert seals['local:paddle_v6']['state'] == '正确'
+    assert seals['danzhengtong'] == {'state': '失败', 'value': '客户甲专用章',
+                                    'decision': '匹配', 'note': '单证通印章超时'}
+
+
+def test_danzhengtong_seal_uses_its_own_trace_when_the_page_fails():
+    result = multi_source_result()
+    seal = result['recognition_variants']['seal'][1]['details']
+    seal['seal_check'] = reading()
+    seal['danzhengtong'] = {'status': 'failed', 'error': '单证通整页超时'}
+    seal['danzhengtong_seal'] = {'status': 'completed', 'requests': [{'status': 'completed'}]}
+    task = {**job(result, plan=MULTI_SOURCE_PLAN, status='failed'), 'error_message': '单证通整页超时'}
+
+    seals = evaluate_sample('one.png', TRUTH, task)['seals']
+
+    assert seals['danzhengtong']['state'] == '正确'
+    assert seals['local:paddle_v6']['state'] == '正确'
+
+
 @pytest.mark.parametrize('stage', ['date', 'seal'])
 @pytest.mark.parametrize('marker,state', [({'error': '接口超时'}, '失败'), ({'pending': True}, '测试中'),
     ({'execution_status': 'skipped'}, '未运行'), ({'simulated': True}, '未运行')])
@@ -259,15 +310,28 @@ def test_statistics_latest_batch_scope_and_production_isolation(samples):
     second = client.post("/api/samples/run", json={"filenames": ["one.png"]}).json["task_id"]
     queued = client.get("/api/samples/statistics").json
     assert len(queued["items"]) == 4
-    assert queued["items"][0]["date"]["state"] == "测试中"
+    assert queued["items"][0]["date"]["state"] == "正确"
+    assert queued["items"][0]["result_id"] == first_id
+    queued_item = client.get("/api/samples").json["items"][0]
+    assert queued_item["status"] == "测试中" and queued_item["result_id"] == first_id
+    assert client.post(f"/api/samples/tasks/{second}/stop").status_code == 200
+    after_stop = client.get("/api/samples/statistics").json["items"][0]
+    assert after_stop["result_id"] == first_id and after_stop["date"]["state"] == "正确"
+    assert client.get("/api/samples").json["items"][0]["result_id"] == first_id
+    with service.database.connect() as con:
+        con.execute("UPDATE recognition_jobs SET status='cancelled' WHERE task_id=?", (first,))
+    assert client.get("/api/samples/statistics").json["items"][0]["date"]["state"] == "正确"
+    assert client.get("/api/samples").json["items"][0]["status"] == "部分完成"
+
+    third = client.post("/api/samples/run", json={"filenames": ["one.png"]}).json["task_id"]
     service.store.finish(service.store.claim(), error="整次测试失败")
     latest = client.get("/api/samples/statistics").json
     assert latest["items"][0]["date"]["state"] == "失败"
+    assert latest["items"][0]["task_id"] == third
     old = client.get("/api/samples/statistics", query_string={"task_id": first}).json
-    assert len(old["items"]) == 1
-    assert old["items"][0]["date"]["state"] == "正确"
-    assert old["items"][0]["result_id"] == first_id
-    assert {row["id"] for row in latest["batches"]} == {first, second}
+    assert old["items"] == []
+    assert client.get(f"/api/samples/results/{first_id}").status_code == 404
+    assert {row["id"] for row in latest["batches"]} == {first, second, third}
     assert client.get("/api/samples/statistics?task_id=unknown").status_code == 404
     assert len(ctx.database.list_results()) == 1
     assert ctx.database.list_tasks() == []
@@ -292,7 +356,7 @@ def test_statistics_preserves_each_jobs_origin_and_batch_scheme(samples):
     second = client.post('/api/samples/run', json={'filenames': ['one.png']}).json['task_id']
     data = client.get('/api/samples/statistics').json
     rows = {row['filename']: row for row in data['items']}
-    assert rows['one.png']['task_id'] == second
+    assert rows['one.png']['task_id'] == first
     assert rows['two.png']['task_id'] == first
     assert rows['two.png']['task_name'] == '样单测试 · 2 张'
     assert rows['two.png']['tested_at'] == finished  # Keep the original time zone.

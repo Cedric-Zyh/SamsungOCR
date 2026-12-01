@@ -8,7 +8,6 @@
 [data-page="records"] .records-section {padding:14px 16px 0;box-shadow:none}
 [data-page="records"] .records-command-bar {margin-top:0;gap:10px}
 [data-page="records"] .records-list-heading {margin:10px 0 0}
-[data-page="records"] #record-count {margin:0}
 [data-page="records"] .record-tabs {gap:22px}
 [data-page="records"] .record-tabs button {padding:10px 0}
 [data-page="records"] .records-section .record-filter-note {min-height:0;padding:8px 0 0}
@@ -20,6 +19,16 @@ body.task-drawer-open {overflow:hidden}
 dialog.task-drawer {position:fixed;inset:0 0 0 auto;margin:0;width:min(620px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;padding:0;border:0;border-left:1px solid #deddd5;border-radius:12px 0 0 12px;background:#fcfbf8;color:#333c2e;box-shadow:-14px 0 50px #28312224;font-family:inherit;overflow:hidden}
 dialog.task-drawer[open] {display:flex;flex-direction:column}
 dialog.task-drawer::backdrop {background:#252e292e}
+@media (prefers-reduced-motion:no-preference) {
+ dialog.task-drawer[open] {animation:task-drawer-slide-in .18s cubic-bezier(.22,.61,.36,1)}
+ dialog.task-drawer[open]::backdrop {animation:task-drawer-shade-in .18s ease-out}
+ dialog.task-drawer[open].is-closing {animation:task-drawer-slide-out .18s ease-in both;pointer-events:none}
+ dialog.task-drawer[open].is-closing::backdrop {animation:task-drawer-shade-out .18s ease-in both}
+ @keyframes task-drawer-slide-in {from {transform:translateX(32px);opacity:0}}
+ @keyframes task-drawer-slide-out {to {transform:translateX(32px);opacity:0}}
+ @keyframes task-drawer-shade-in {from {opacity:0}}
+ @keyframes task-drawer-shade-out {to {opacity:0}}
+}
 .task-drawer svg {fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .task-drawer-header {display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:24px 26px 20px;border-bottom:1px solid #e6e4dd;flex:none}
 .task-drawer-brand {display:flex;align-items:flex-start;gap:14px}
@@ -44,7 +53,7 @@ dialog.task-drawer::backdrop {background:#252e292e}
 .task-summary-actions small {display:block;margin-top:8px;color:#818674;font-size:10px;line-height:1.5}
 .task-summary-progress {display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:#68745f;margin:18px 0 8px;font-variant-numeric:tabular-nums}
 .task-drawer .progress-track {height:7px;width:100%;background:#e3e6dd;overflow:hidden;border-radius:5px}
-.task-drawer .progress-track>span {display:block;height:100%;background:#7b8e6e;transition:width .2s}
+.task-drawer .progress-track>span {display:block;height:100%;background:#7b8e6e;transition:width .2s ease-out}
 .task-summary-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding-top:16px;margin-top:16px;border-top:1px solid #dce2d4}
 .task-summary-metrics>div {display:flex;flex-direction:column;align-items:center;gap:5px;position:relative}
 .task-summary-metrics>div+div::before {content:"";position:absolute;left:0;top:5px;bottom:5px;width:1px;background:#d5ddcd}
@@ -82,6 +91,7 @@ dialog.task-drawer::backdrop {background:#252e292e}
 .task-card-failed .task-status {color:#a8783d;background:#faf0dd}
 .task-card-step {display:flex;align-items:center;gap:7px;margin:12px 0 6px 24px;font-size:12px;color:#59664e;line-height:1.6}
 .task-card-detail {font-size:11px;color:#858a7a;line-height:1.7;margin:4px 0 10px 24px;overflow-wrap:anywhere}
+.task-card .dzt-branch-statuses {margin:6px 0 8px 24px}
 .task-card-failed .task-card-detail {color:#9b744c}
 .task-card-actions {display:flex;justify-content:flex-end;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
 .task-card-more {position:relative;border:0}

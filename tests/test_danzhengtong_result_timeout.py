@@ -82,6 +82,9 @@ def test_a_stamp_timeout_fails_a_mixed_run_without_erasing_the_completed_page(st
     stamps.client.ready = True
     query(stamps, job_id)
     query(stamps, job_id)
+    detail = stamps.store.remote_detail(job_id)
+    assert detail['pending'] and detail['page']['status'] == 'completed'
+    assert detail['stamps']['completed'] == detail['stamps']['waiting'] == 1
     with stamps.store.database.connect() as con:
         row = con.execute('SELECT result_json,seal_requests_json FROM danzhengtong_jobs WHERE job_id=?', (job_id,)).fetchone()
         page = row['result_json']
@@ -94,7 +97,10 @@ def test_a_stamp_timeout_fails_a_mixed_run_without_erasing_the_completed_page(st
     assert result['overall'] == '识别失败'
     assert result['fields']['客户名称'] == '测试客户'
     assert result['date_check']['actual'] == '2025-10-27'
-    assert stamps.store.get(job_id)['status'] == stamps.store.remote_detail(job_id)['status'] == 'failed'
+    detail = stamps.store.remote_detail(job_id)
+    assert stamps.store.get(job_id)['status'] == detail['status'] == 'failed'
+    assert detail['page']['status'] == 'completed' and detail['stamps']['completed'] == 1
+    assert detail['stamps']['waiting'] == 0 and len(detail['stamps']['timed_out']) == 1
     with stamps.store.database.connect() as con:
         assert con.execute('SELECT result_json FROM danzhengtong_jobs WHERE job_id=?', (job_id,)).fetchone()[0] == page
 

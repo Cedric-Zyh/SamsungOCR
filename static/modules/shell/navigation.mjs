@@ -75,10 +75,12 @@ export function createNavigation({
       });
       if (route === 'progress') loadDailyResults().catch(error => toast(error.message, 'danger'));
       if (route === 'records') {
-        loadRecords({background: !!recordsState.recordsLoaded}).catch(error => toast(error.message, 'danger'));
+        refreshWithReturnFocus(anchor => loadRecords({background: !!recordsState.recordsLoaded, ...(anchor ? {anchor} : {})})).catch(error => toast(error.message, 'danger'));
         loadDailyResults({refreshRecords: false}).catch(error => toast(error.message, 'danger'));
       }
-      if (route === 'samples' && loadSamples) loadSamples();
+      if (route === 'samples' && loadSamples) {
+        refreshWithReturnFocus(loadSamples).catch(error => toast(error.message, 'danger'));
+      }
       if (route === 'seal-center' && loadSealCenter) {
         refreshWithReturnFocus(loadSealCenter).catch(error => toast(error.message, 'danger'));
       }

@@ -23,6 +23,8 @@ from .preprocess.ring_serial import read_ring_serial
 from .preprocess.ring_alternative import read_normal_alternative
 from .preprocess.continuous_company import read_continuous_company
 from .preprocess.double_border import read_double_border
+from .preprocess.round_recovery import read_round_recovery, active_ring_texts
+from receipt_ocr.domain.parsing.parsing_seals import normalize_seal_text_strict
 from .postprocess.multi_zone import finalize_multi_zone
 from .postprocess.rectangle_form import mark_receiving_form_fields
 from .postprocess.type_row import prefer_complete_type_read
@@ -359,5 +361,18 @@ def _recognize_local_seals(source, rows, regions, artifact_dir, artifact_url_pre
                         texts.append(numbered)
             except Exception as exc:
                 artifact['errors'].append({'step': 'receiving_number', 'message': str(exc)})
+            try:
+                previous_ring = {normalize_seal_text_strict(value) for value in active_ring_texts(artifact)}
+                recovered = read_round_recovery(
+                    artifact, directory, index, prefix, reader=reader, provider=ocr_backend,
+                    requirement=requirement, region=region)
+                if recovered:
+                    # Run after form/number checks, and retire only this stamp's
+                    # old ring strings. Its centre and other providers stay independent.
+                    texts[region_text_start:] = [value for value in texts[region_text_start:]
+                                                 if normalize_seal_text_strict(value) not in previous_ring]
+                    texts.extend(recovered)
+            except Exception as exc:
+                artifact['errors'].append({'step': 'round_ring_recovery', 'message': str(exc)})
             artifacts.append(artifact)
     return texts, artifacts

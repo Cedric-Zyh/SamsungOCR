@@ -137,6 +137,7 @@ def recognize(context: DocumentContext, request: StageRequest, recognize_date) -
             artifact_url_prefix,
             stage_backends["date"],
             allow_strict_date_without_requirement=True,
+            clean_page=context.printed_page_image(),
         )
         date_rows = _date_decision_rows(all_date_rows, all_date_artifacts)
         date_artifacts = _date_decision_artifacts(all_date_artifacts)
@@ -179,6 +180,7 @@ def recognize(context: DocumentContext, request: StageRequest, recognize_date) -
                 artifact_url_prefix,
                 stage_backends["date"],
                 creation_text=fields.get("制单日期", ""),
+                clean_page=context.printed_page_image(),
             )
             date_rows = _date_decision_rows(
                 all_date_rows, all_date_artifacts, fields.get("要求到货", "")

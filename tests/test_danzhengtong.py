@@ -1,10 +1,29 @@
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 import json
 
 import pytest
 
-from receipt_ocr.danzhengtong import Client, Settings
+from receipt_ocr.danzhengtong import Client, Settings, recognize_document
+
+
+def test_recognize_document_retains_the_exact_full_page_input(tmp_path):
+    prepared = tmp_path / 'prepared.png'
+    prepared.write_bytes(b'original preprocessed PNG bytes')
+    context = SimpleNamespace(filename='receipt.jpg', printed_page_input=lambda **_: nullcontext(prepared))
+    received = []
+
+    def recognize(path, *, file_name):
+        received.append((path, file_name, path.read_bytes()))
+        return {}, {'status': 'completed'}
+
+    directory = tmp_path / 'artifact'
+    _, trace = recognize_document(context, SimpleNamespace(recognize=recognize), artifact_dir=directory,
+                                  artifact_url_prefix='/files/artifacts/test')
+    assert received == [(directory / 'danzhengtong-page-input.png', 'receipt.png', prepared.read_bytes())]
+    assert trace['input_kind'] == 'full_page'
+    assert trace['input_url'] == '/files/artifacts/test/danzhengtong-page-input.png'
 
 
 def test_callback_correlation_failure_and_duplicate():

@@ -1,12 +1,15 @@
 """Production flow tested with deterministic HTTP responses, never real uploads."""
 from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 import threading
 
 import pytest
+from PIL import Image
 
 from receipt_ocr import danzhengtong as dzt
 from receipt_ocr.application.plans import run_configured
+from receipt_ocr.domain.ocr import TextObservation
 
 
 def settings(**kwargs):
@@ -31,10 +34,18 @@ def test_real_pipeline_shares_one_document_request_for_fields_handwriting_and_da
     def request(method, url, **kwargs):
         calls.append((method, url))
         if 'files' in kwargs:
+            assert kwargs['data']['file_type'] == 'png'
+            assert kwargs['data']['file_name'] == 'sample.png'
+            name, stream, mime = kwargs['files']['file']
+            assert (name, mime) == ('sample.png', 'image/png')
+            with Image.open(BytesIO(stream.read())) as sent:
+                assert sent.mode == 'L' and sent.size == (20, 20)
+                assert sent.getpixel((10, 10)) == 255
             return response({'status': True, 'fileId': 'uploaded'})
         if method == 'POST':
             assert kwargs['json']['docType'] == 'SINGLE_LLM_EXTRACT_ASYNC'
             assert kwargs['json']['modelId'] == 'logistics_samsung_deliverynote_1503'
+            assert kwargs['json']['files'] == [{'fileName': 'sample.png', 'fileId': 'uploaded'}]
             return response({'code':200,'status':True,'data':{'reqUuid':'uuid'}})
         return response({'code':200,'status':True,'data':{'commitResult':None if len(calls) == 3 else commit()}})
     client = dzt.Client(settings(), transport=SimpleNamespace(request=request))
@@ -43,7 +54,7 @@ def test_real_pipeline_shares_one_document_request_for_fields_handwriting_and_da
     def forbidden(*a, **kw):
         raise AssertionError('local OCR called for remote-only plan')
     analyzer = SimpleNamespace(seal_api=SimpleNamespace(enabled=False), run_stage=forbidden)
-    (tmp_path/'sample.jpg').write_bytes(b'sample')
+    Image.new('RGB', (20, 20), (245, 65, 65)).save(tmp_path/'sample.jpg')
     result = run_configured(analyzer, tmp_path/'sample.jpg', None,
         config={stage:['danzhengtong'] for stage in ('fields','handwriting','date')})
     assert [x[0] for x in calls] == ['POST','POST','GET','GET']
@@ -66,6 +77,61 @@ def test_real_pipeline_shares_one_document_request_for_fields_handwriting_and_da
     assert result['document_type']['type'] == 'unclassified'
     assert result['document_type']['confidence'] == 0
     assert result['review_reasons'] == []
+
+
+def test_date_only_uploads_signing_area_and_compares_with_locally_read_due_date(monkeypatch, tmp_path):
+    observed = []
+    value = commit()
+    value['客户名称'] = ['unrelated reply data']
+
+    def request(method, url, **kwargs):
+        if 'files' in kwargs:
+            name, stream, mime = kwargs['files']['file']
+            with Image.open(BytesIO(stream.read())) as sent:
+                observed.append((name, sent.copy()))
+            assert mime == 'image/png'
+            return response({'status': True, 'fileId': 'uploaded'})
+        if method == 'POST':
+            return response({'code': 200, 'status': True, 'data': {'reqUuid': 'uuid'}})
+        return response({'code': 200, 'status': True, 'data': {'commitResult': value}})
+
+    client = dzt.Client(settings(), transport=SimpleNamespace(request=request))
+    monkeypatch.setattr(dzt, 'Client', lambda: client)
+    monkeypatch.setattr(dzt.time, 'sleep', lambda seconds: None)
+    monkeypatch.setattr('receipt_ocr.providers.catalog.default_backend', lambda: 'paddle_v6')
+    analyzer = SimpleNamespace(seal_api=SimpleNamespace(enabled=False),
+        text_recognizer=SimpleNamespace(recognize=lambda *args, **kwargs: [
+            TextObservation('要求到货：2025-08-27', .99, .04, .2, .4, .03),
+            TextObservation('收货地址：测试地址', .99, .04, .3, .4, .03),
+            TextObservation('座机：12345678', .99, .04, .38, .35, .03),
+            TextObservation('发货单位', .99, .04, .44, .18, .02),
+            TextObservation('广州源达仓', .99, .26, .44, .19, .02),
+            TextObservation('商品明细表', .99, .04, .53, .28, .03),
+            TextObservation('签章要求：', .99, .04, .65, .28, .03),
+        ]))
+    source = tmp_path / 'sample.png'
+    image = Image.new('L', (200, 200), 255)
+    # Give each row distinct ink to verify the physical multipart image.
+    for x, y, shade in [(14, 41, 21), (175, 62, 32), (14, 79, 42),
+                        (18, 89, 52), (56, 89, 62), (175, 108, 72), (192, 195, 12)]:
+        image.putpixel((x, y), shade)
+    image.save(source)
+    directory = tmp_path / 'artifacts'
+    result = run_configured(analyzer, source, config={'date': ['danzhengtong']},
+                            artifact_dir=directory, artifact_url_prefix='/files/artifacts/test')
+    (name, sent), = observed
+    assert name == 'sample-signing-area.png' and sent.width == 200
+    assert sent.height < image.height
+    assert [pixel for pixel in sent.getdata() if pixel < 100] == [32, 42, 52, 12]
+    assert result['date_check']['actual'] == '2025-08-27'
+    assert result['date_check']['status'] == '匹配'
+    assert result['danzhengtong']['input_kind'] == 'signing_area'
+    assert result['danzhengtong']['preprocessed_page_url'] == '/files/artifacts/test/danzhengtong-page-input.png'
+    assert result['danzhengtong']['input_url'].endswith('/signing-area-128-context.png')
+    assert result['danzhengtong']['input_layout']['pieces'][-1][:4] == [0, 128, 200, 200]
+    assert len(result['danzhengtong']['input_layout']['pieces']) == 3
+    with Image.open(directory / 'danzhengtong-page-input.png') as prepared:
+        assert prepared.size == (200, 200)
 
 
 def cached_stage(stage, *, actual='2025-02-10', required='2025-02-10',
@@ -185,12 +251,16 @@ def test_timeout_keeps_uuid_without_resubmitting(monkeypatch, tmp_path):
 
 
 def test_stage_failure_cached_without_retrying_upload(monkeypatch, tmp_path):
+    from receipt_ocr.application.context import DocumentContext
+
     calls = []
     def recognize(*a, **kw):
         calls.append(1)
         raise RuntimeError('upload failed')
     monkeypatch.setattr(dzt, 'Client', lambda: SimpleNamespace(recognize=recognize))
-    context = SimpleNamespace(source=tmp_path/'sample.jpg', filename='sample.jpg')
+    source = tmp_path/'sample.jpg'
+    Image.new('RGB', (20, 20), 'white').save(source)
+    context = DocumentContext(source)
     cache = {}
     for stage in ('fields','date','seal'):
         with pytest.raises(RuntimeError, match='upload failed'):

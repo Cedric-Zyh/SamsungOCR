@@ -270,6 +270,16 @@ test('prefilled draft values persist only after an explicit save', async () => {
   assert.equal(h.reviewState.sampleAnnotationRevision, 'r1');
 });
 
+test('an automatically saved date is visible and does not prevent other hints', () => {
+  const h = harness({current: recognized()});
+  renderSampleAnnotations(h.ui, h.reviewState, {revision: 'r0',
+    entry: {date_present: true, actual_date: '2026-03-25', date_annotation_source: 'danzhengtong'},
+    history: [{action: '单证通自动标注签收日期', changed_at: '2026-03-28'}]}, {});
+  assert.equal(h.$('[name=truth_actual_date]').value, '2026-03-25');
+  assert.equal(h.$('[name=truth_seal_should_match]').value, 'false');
+  assert.match(h.$('[data-truth-status]').textContent, /单证通已标注日期 · 待核对/);
+});
+
 test('sample editor loads human labels, keeps unknown labels distinct from negative labels, and leaves evidence intact', () => {
   const h = harness();
   renderSampleAnnotations(h.ui, h.reviewState, {revision: 'r0', entry: {fields: {}}}, {});

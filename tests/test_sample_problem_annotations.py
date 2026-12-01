@@ -62,11 +62,12 @@ def test_new_test_does_not_inherit_old_errors_but_keeps_features_and_notes(sampl
     assert current['problem_review'] == {'status': 'unmarked', 'types': []}
     assert current['sample_features'] == ['遮挡']
     assert current['entry']['human_note'] == '日期区域有章遮挡'
-    assert client.get(url + '/ground-truth').json['problem_review']['types'] == ['日期读错']
+    assert current['entry']['problem_reviews'][str(result_id)]['types'] == ['日期读错']
+    assert client.get(url + '/ground-truth').status_code == 404
     latest_row = next(row for row in client.get('/api/samples/statistics').json['items'] if row['filename'] == 'one.png')
-    old_row = client.get('/api/samples/statistics', query_string={'task_id': first_task}).json['items'][0]
+    old_batch = client.get('/api/samples/statistics', query_string={'task_id': first_task}).json
     assert latest_row['problem_review']['status'] == 'unmarked'
-    assert old_row['problem_review']['types'] == ['日期读错']
+    assert old_batch['items'] == []
     clear = client.patch(new_url + '/annotations', json={
         'revision': current['revision'], 'problem_status': 'clear', 'problem_types': [],
     }).json

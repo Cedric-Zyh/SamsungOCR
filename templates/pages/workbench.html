@@ -1,6 +1,12 @@
 <p id="progress-note" class="progress-note receipt-page-notice" role="status"></p>
 <p id="queue-start-remote-note" class="receipt-page-notice hidden">所选识别方案包含远程服务，开始后会上传回单用于识别。</p>
-<dialog id="dzt-result-dialog" class="dzt-result-dialog" aria-labelledby="dzt-result-title"><header><h2 id="dzt-result-title">单证通结果</h2><button id="dzt-result-close" type="button" class="secondary-button">关闭</button></header><div id="dzt-result-body"></div><details class="dzt-resubmit"><summary>更多操作</summary><p>重新提交会产生新的识别请求，原请求记录会保留。</p><button id="dzt-resubmit" type="button" class="secondary-button">重新提交单证通</button></details></dialog>
+<dialog id="dzt-result-dialog" class="dzt-result-dialog" aria-labelledby="dzt-result-title">
+  <header>
+    <h2 id="dzt-result-title">单证通结果</h2>
+    <button id="dzt-result-close" type="button" class="process-close-icon" aria-label="关闭单证通结果" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+  </header>
+  <div id="dzt-result-body"></div>
+</dialog>
 <dialog id="task-drawer" class="task-drawer" aria-labelledby="task-drawer-title">
   <header class="task-drawer-header">
     <div class="task-drawer-brand"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1.5"/><path d="M9 11h6M9 15h6M9 18h4"/></svg><div><h2 id="task-drawer-title">任务详情</h2><p>查看当天识别进度与待处理任务</p></div></div>

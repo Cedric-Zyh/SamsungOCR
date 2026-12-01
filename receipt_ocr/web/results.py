@@ -146,7 +146,8 @@ def list_results(ctx: ResultDependencies):
             return jsonify(management_listing(ctx,
                 {key: request.args.get(key, "") for key in ctx.result_filters}, page, page_size,
                 reviewable=request.args.get("reviewable") == "1",
-                selected_ids=selected_result_ids(), deferred_ids=selected_result_ids("deferred_ids")))
+                selected_ids=selected_result_ids(), deferred_ids=selected_result_ids("deferred_ids"),
+                navigation=request.args.get("navigation") == "1"))
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
     return receipt_listing(ctx, latest_by_filename=True)

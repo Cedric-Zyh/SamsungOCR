@@ -117,3 +117,27 @@ def test_review_uses_same_retry_batch_scope_and_preserves_deferred_metadata(mana
     assert client.get('/api/results?include_processing=1&import_date=2026-10-19&ids=bad').status_code == 400
     batch('still-running', ['same.jpg'], status='running', result_id=rid)
     assert get(reviewable='1')['total'] == 0
+
+
+def test_navigation_captures_filtered_order_across_pages_without_full_evidence(managed):
+    db, batch, record, get, _ = managed
+    ids = [record(f'complete-{i}.jpg') for i in range(28)]
+    batch('pending', ['waiting.jpg'])
+    navigation = get(navigation='1')
+    assert navigation['total'] == 29
+    assert navigation['items'] == [{'id': rid, 'offset': i + 1} for i, rid in enumerate(reversed(ids))]
+    assert get(overall='通过', navigation='1')['items'] == [
+        {'id': rid, 'offset': i} for i, rid in enumerate(reversed(ids))]
+    assert get(page=2)['items'][0]['id'] == navigation['items'][24]['id']
+    assert all(set(item) == {'id', 'offset'} for item in navigation['items'])
+    assert db.get_result(ids[0])['review_status'] == '确认通过'
+
+
+def test_navigation_skips_processing_receipts_with_old_results(managed):
+    _, batch, record, get, _ = managed
+    ready = record('ready.jpg')
+    running = record('retry.jpg')
+    batch('retry', ['retry.jpg'], status='running', result_id=running)
+    data = get(navigation='1')
+    assert data['total'] == 2
+    assert data['items'] == [{'id': ready, 'offset': 1}]

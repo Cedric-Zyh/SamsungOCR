@@ -48,7 +48,10 @@ def legacy_result():
         'processing_artifacts': {'date': [{'original_url': '/files/samples/artifacts/date.png'}],
                                 'seals': [{'crop_url': '/files/samples/artifacts/seal.png'}],
                                 'signature_requirement': [{'image': '原签章要求图片'}]},
-        'raw_text': '本地原文证据', 'qr_text': '原二维码', 'ocr_observations': []}
+        'raw_text': '本地原文证据', 'qr_text': '原二维码',
+        'ocr_observations': [
+            {'text': '签章要求：原签章要求', 'confidence': .99, 'x': .04, 'y': .50, 'width': .40, 'height': .03},
+        ]}
 
 
 def seed_legacy(ctx):
@@ -66,6 +69,104 @@ def seed_legacy(ctx):
 def other_variants(result):
     return {stage: [variant for variant in variants if variant['method'] != 'danzhengtong']
             for stage, variants in result['recognition_variants'].items()}
+
+
+@pytest.mark.parametrize(('mode', 'method'), [('local', 'paddle_v6'), ('qingtong', 'qingtong')])
+@pytest.mark.parametrize('failed', [False, True])
+def test_regular_single_source_keeps_other_reads_while_queued_and_after_run(samples, mode, method, failed):
+    ctx, client = samples
+    ctx.analyzer.seal_api.enabled = True
+    service, previous_job, previous = seed_legacy(ctx)
+    calls = []
+
+    def analyze(source, preview, *, recognition_config, **kwargs):
+        calls.append({name for stage in ('fields', 'products', 'handwriting', 'date', 'seal')
+                      for name in recognition_config[stage]})
+        if failed:
+            raise RuntimeError('本次测试失败')
+        result = legacy_result()
+        result['recognition_variants'] = {
+            stage: [v for v in variants if v['method'] in recognition_config[stage]]
+            for stage, variants in result['recognition_variants'].items()
+        }
+        seal = result['recognition_variants']['seal'][0]
+        seal['details']['seal_check']['recognized'] = '新结果'
+        seal['value'][0] = '新结果'
+        return result
+
+    ctx._configured_analyze = analyze
+    response = client.post('/api/samples/run', json={'filenames': ['one.png'], 'mode': mode})
+    assert response.status_code == 202, response.json
+
+    def listed():
+        return next(row for row in client.get('/api/samples').json['items'] if row['filename'] == 'one.png')
+
+    waiting = listed()
+    assert waiting['status'] == '测试中' and waiting['retained_results']
+    assert waiting['result_id'] == previous_job['result_id']
+    assert waiting['result_filters']['seals']['danzhengtong']['value'] == '旧单证通章'
+    assert waiting['result_filters']['seals']['qingtong_ocr']['value'] == '原清瞳文字'
+    stats = next(row for row in client.get('/api/samples/statistics').json['items']
+                 if row['filename'] == 'one.png')
+    assert stats['seals']['danzhengtong']['value'] == '旧单证通章'
+    service = SampleCenter(ctx)
+    job = service.store.claim()
+    if failed:
+        with pytest.raises(RuntimeError, match='本次测试失败'):
+            service.worker.execute(job)
+        assert service.store.finish(job, error='本次测试失败')
+    else:
+        result, preview = service.worker.execute(job)
+        assert service.store.finish(job, result, preview)
+    assert calls == [{method}]
+    item = listed()
+    assert item['status'] == ('运行失败' if failed else '已完成')
+    assert item['result_id'] != previous_job['result_id']
+    assert item['result_filters']['seals']['danzhengtong']['value'] == '旧单证通章'
+    saved = service.database.get_result(item['result_id'])
+    detail = client.get(f"/api/samples/results/{item['result_id']}").json
+    assert {v['method'] for v in detail['recognition_variants']['seal']} == {
+        'paddle_v6', 'qingtong', 'danzhengtong'}
+    original_seals = {v['method']: v for v in previous['recognition_variants']['seal']}
+    saved_seals = {v['method']: v for v in saved['recognition_variants']['seal']}
+    assert set(saved_seals) == set(original_seals)
+    assert {key: value for key, value in saved_seals.items() if key != method} == {
+        key: value for key, value in original_seals.items() if key != method}
+    if failed:
+        assert saved_seals[method]['error'] == '本次测试失败'
+    else:
+        assert saved_seals[method]['details']['seal_check']['recognized'] == '新结果'
+    assert service.database.get_result(previous_job['result_id']) == previous
+    with service.database.connect() as con:
+        assert con.execute('SELECT COUNT(*) FROM danzhengtong_jobs').fetchone()[0] == 0
+
+
+def test_older_local_result_recovers_hidden_providers_without_rerunning(samples):
+    ctx, client = samples
+    service, _, original = seed_legacy(ctx)
+    settings = deepcopy(DEFAULT_RECOGNITION_SETTINGS)
+    plan = settings['recognition_config']
+    service.store.enqueue(['one.png'], {'ocr_backend': 'auto', 'seal_recognition_mode': 'local',
+                                       'recognition_config': plan}, settings)
+    job = service.store.claim()
+    local = deepcopy(original)
+    local['recognition_config'] = plan
+    local['recognition_variants']['seal'] = [v for v in local['recognition_variants']['seal']
+                                             if v['method'] == 'paddle_v6']
+    local['recognition_variants']['seal'][0]['details']['seal_check']['recognized'] = '旧本地最新读数'
+    service.store.finish(job, local)
+    result_id = service.store.get(job['id'])['result_id']
+    with service.database.connect() as con:
+        con.execute("UPDATE recognition_jobs SET payload_json=json_set(payload_json,'$._sample_execution_mode','local') WHERE id=?",
+                    (job['id'],))
+    restored = SampleCenter(ctx)
+    item = next(row for row in restored.listing()['items'] if row['filename'] == 'one.png')
+    assert item['result_id'] == result_id and item['retained_results']
+    saved = restored.database.get_result(result_id)
+    reads = {v['method']: v['details']['seal_check']['recognized'] for v in saved['recognition_variants']['seal']}
+    assert reads == {'paddle_v6': '旧本地最新读数', 'qingtong': '原清瞳章', 'danzhengtong': '旧单证通章'}
+    assert SampleCenter(ctx).database.get_result(result_id) == saved
+    assert restored.store.claim() is None
 
 
 def test_remote_refresh_keeps_other_results_while_waiting_and_after_return(samples):
@@ -94,6 +195,8 @@ def test_remote_refresh_keeps_other_results_while_waiting_and_after_return(sampl
     assert service.worker.remote.step()  # Apply the saved provider result.
     result = service.database.get_result(item['result_id'])
     assert other_variants(result) == other_variants(original)
+    assert result['fields']['客户名称'] == original['fields']['客户名称']
+    assert result['fields']['要求到货'] == original['fields']['要求到货']
     assert result['product_table'] == original['product_table']
     assert result['processing_artifacts'] == original['processing_artifacts']
     assert result['preview_url'] == original['preview_url']

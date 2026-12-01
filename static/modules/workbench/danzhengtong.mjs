@@ -1,4 +1,5 @@
 import {escapeHtml} from '../core/ui.mjs';
+import {danzhengtongPageLabel} from './danzhengtong_status.mjs';
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 const fieldValue = field => {
@@ -23,8 +24,10 @@ export function remoteResultMarkup(detail) {
   const hasPageState = hasSceneState && sealResult.page_required !== false && Object.keys(pageState).length > 0;
   const fields = Object.fromEntries(Object.entries(object(detail.result?.commitResult))
     .filter(([key]) => !hasSealResult || key !== '收货客户印章'));
+  const pageInfo = detail.page || pageState;
+  const pageLabel = danzhengtongPageLabel(pageInfo);
   const page = Object.keys(fields).length || hasPageState
-    ? `${hasSealResult || hasPageState ? `<h4>整页识别${hasPageState ? ` · ${escapeHtml(sealStatus(pageState.status))}` : ''}</h4>` : ''}${hasPageState && pageState.error ? `<p class="error-text">${escapeHtml(pageState.error)}</p>` : ''}${Object.keys(fields).length ? fieldList(fields) : '<p>暂无整页识别结果。</p>'}` : '';
+    ? `${hasSealResult || hasPageState ? `<h4>${pageLabel}识别${hasPageState ? ` · ${escapeHtml(sealStatus(pageState.status))}` : ''}</h4>` : ''}${hasPageState && pageState.error ? `<p class="error-text">${escapeHtml(pageState.error)}</p>` : ''}${Object.keys(fields).length ? fieldList(fields) : `<p>暂无${pageLabel}识别结果。</p>`}` : '';
   let seals = '';
   if (hasSealResult) {
     const requests = Array.isArray(sealResult.requests) ? sealResult.requests.filter(item => item && typeof item === 'object') : [];
@@ -39,13 +42,14 @@ export function remoteResultMarkup(detail) {
     seals = `<section class="dzt-seal-results"><h4>印章专用场景</h4>${preparationError ? `<p class="error-text">${escapeHtml(preparationError)}</p>` : ''}${content || `<p>${preparationError ? '印章准备失败。' : sealResult.prepared ? '未检测到可提交单证通的印章。' : '印章尚未准备完成。'}</p>`}</section>`;
   }
   const pageRequestId = Object.hasOwn(detail, 'page_req_uuid') ? detail.page_req_uuid : detail.req_uuid;
+  const requestLabel = hasSealResult || hasPageState ? `${pageInfo.input_kind === 'signing_area' ? '签收区' : '整页'}请求编号` : '请求编号';
   const requestId = sealResult.page_required !== false && (!hasSealResult || pageRequestId || hasPageState)
-    ? `<p class="dzt-request-id">${hasSealResult || hasPageState ? '整页请求编号' : '请求编号'}：${escapeHtml(pageRequestId || '尚未取得')}</p>` : '';
+    ? `<p class="dzt-request-id">${requestLabel}：${escapeHtml(pageRequestId || '尚未取得')}</p>` : '';
   const submitted = typeof detail.submitted_at === 'string' ? detail.submitted_at.replace('T', ' ') : '';
   return `<p>${escapeHtml(detail.label || '')}${submitted ? ` · 提交于 ${escapeHtml(submitted)}` : ''}</p>${detail.error_message ? `<p class="error-text">${escapeHtml(detail.error_message)}</p>` : ''}${page}${seals}${requestId}`;
 }
 
-export function remoteAction(job, {disabled = false, compact = false} = {}) {
+export function remoteAction(job, {disabled = false, compact = false, showStatus = true} = {}) {
   if (!job?.id || ['awaiting_upload', 'cancelled'].includes(job.status)) return '';
   const task = job.danzhengtong;
   let action = 'submit', label = '提交单证通';
@@ -56,7 +60,7 @@ export function remoteAction(job, {disabled = false, compact = false} = {}) {
     if (task.querying) { action = ''; label = '正在查询…'; }
   }
   if (compact && (!task || !(task.status === 'waiting' || task.status === 'queued' && task.queryable === true))) return '';
-  return `${compact ? '' : `<span class="dzt-row-status">${task ? escapeHtml(task.label) : '单证通未提交'}</span>`}<button type="button" class="mini-button${compact ? ' row-dzt-query' : ''}" data-dzt-action="${action}" data-dzt-job="${escapeHtml(job.id)}" title="${compact ? '查询单证通结果' : label}" ${disabled || !action ? 'disabled' : ''}>${label}</button>`;
+  return `${compact || !showStatus ? '' : `<span class="dzt-row-status">${task ? escapeHtml(task.label) : '单证通未提交'}</span>`}<button type="button" class="mini-button${compact ? ' row-dzt-query' : ''}" data-dzt-action="${action}" data-dzt-job="${escapeHtml(job.id)}" title="${compact ? '查询单证通结果' : label}" ${disabled || !action ? 'disabled' : ''}>${label}</button>`;
 }
 
 export function createDanzhengtongControls({environment, ui, services, progressState, recordsState, refresh}) {
@@ -103,26 +107,18 @@ export function createDanzhengtongControls({environment, ui, services, progressS
   }
   async function view(id) {
     const serial = ++viewRequest;
-    if ($('#dzt-resubmit')) $('#dzt-resubmit').disabled = true;
     try {
       const detail = await services.danzhengtong.detail(id);
       if (serial !== viewRequest) return;
       const dialog = $('#dzt-result-dialog'), body = $('#dzt-result-body');
       if (!dialog || !body) return;
       body.innerHTML = remoteResultMarkup(detail);
-      dialog.dataset.jobId = id;
-      if ($('#dzt-resubmit')) $('#dzt-resubmit').disabled = false;
       if (!dialog.open) dialog.showModal();
     } catch (error) {
       if (serial === viewRequest) throw error;
     }
   }
-  function invalidateView() {
-    ++viewRequest;
-    const dialog = $('#dzt-result-dialog');
-    if (dialog) delete dialog.dataset.jobId;
-    if ($('#dzt-resubmit')) $('#dzt-resubmit').disabled = true;
-  }
+  function invalidateView() { ++viewRequest; }
   function initialize() {
     render();
     $('#dzt-query-all')?.addEventListener('click', event => {
@@ -172,10 +168,6 @@ export function createDanzhengtongControls({environment, ui, services, progressS
     $('#dzt-result-dialog')?.addEventListener('cancel', invalidateView);
     $('#dzt-result-dialog')?.addEventListener('close', () => { if (!$('#dzt-result-dialog').open) invalidateView(); });
     environment.window?.addEventListener('hashchange', () => { invalidateView(); $('#dzt-result-dialog')?.close(); });
-    $('#dzt-resubmit')?.addEventListener('click', async event => {
-      const dialog = $('#dzt-result-dialog'), id = dialog?.dataset.jobId;
-      if (id) { await action([id], 'resubmit', event.currentTarget); dialog.close(); }
-    });
   }
   return {initialize, render};
 }

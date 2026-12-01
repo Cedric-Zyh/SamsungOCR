@@ -4,6 +4,7 @@ from __future__ import annotations
 import tempfile
 from contextlib import nullcontext
 from pathlib import Path
+from PIL import Image
 from receipt_ocr.runtime.execution import timed
 from receipt_ocr.imaging.date import save_receipt_date_crop
 from receipt_ocr.providers.catalog import backend_label
@@ -28,6 +29,8 @@ def _recognize_receipt_date(
     ocr_backend: str,
     allow_strict_date_without_requirement: bool = False,
     creation_text: str = "",
+    *,
+    clean_page: Image.Image | None = None,
 ) -> tuple[list, list[dict]]:
     context = (
         nullcontext(str(Path(artifact_dir) / "date"))
@@ -46,6 +49,7 @@ def _recognize_receipt_date(
             allow_strict_date_without_requirement=allow_strict_date_without_requirement,
             creation_text=creation_text,
             temp_dir=temp_dir,
+            clean_page=clean_page,
             services=DateCropServices(
                 save_receipt_date_crop=save_receipt_date_crop,
                 save_date_line_crop=_save_date_line_crop,

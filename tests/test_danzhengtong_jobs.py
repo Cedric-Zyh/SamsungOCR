@@ -1,7 +1,10 @@
 """Durable asynchronous lanes; all transports are injected, never real uploads."""
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 import json
 
@@ -35,7 +38,8 @@ class FakeClient:
     def _validate_credentials(self):
         pass
 
-    def upload_file(self, *args, **kwargs):
+    def upload_file(self, path, *, file_name):
+        self.upload_input, self.upload_name = path, file_name
         self.uploads += 1
         return {'fileId': 'saved-file'}
 
@@ -103,6 +107,72 @@ def finish_regular(runtime):
     return runtime.store.get(claimed['id'])
 
 
+def test_page_upload_reuses_the_local_color_clean_job_input(runtime, monkeypatch):
+    from PIL import ImageDraw
+    from receipt_ocr.jobs import service
+
+    source = runtime.directory / 'saved.jpg'
+    image = Image.new('RGB', (100, 100), 'white')
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((10, 20, 40, 80), fill=(240, 15, 30))
+    draw.rectangle((55, 20, 90, 80), fill=(10, 130, 245))
+    draw.line((0, 50, 99, 50), fill=(24, 24, 24), width=4)
+    image.save(source, quality=100)
+    original = source.read_bytes()
+    calls = []
+    transform = service.printed_page_image
+
+    def counted(path, **kwargs):
+        calls.append(path)
+        return transform(path, **kwargs)
+
+    monkeypatch.setattr(service, 'printed_page_image', counted)
+    start(runtime, mixed=True)
+    assert runtime.worker.step()
+    finish_regular(runtime)
+    local_input = runtime.local_calls[0]['printed_page_file']()
+    assert calls == [source]
+    assert local_input == runtime.client.upload_input
+    assert runtime.client.upload_name == 'receipt.png'
+    with Image.open(local_input) as clean:
+        assert clean.mode == 'L'
+        assert clean.getpixel((20, 35)) == clean.getpixel((70, 35)) == 255
+        assert clean.getpixel((20, 50)) < 90
+    assert source.read_bytes() == original
+
+
+def test_concurrent_lanes_prepare_a_single_file_per_source_version(runtime, monkeypatch):
+    from receipt_ocr.jobs import service
+
+    source = runtime.directory / 'saved.jpg'
+    source_bytes = source.read_bytes()
+    digest = sha256(source_bytes).hexdigest()
+    start_together = Barrier(2)
+    calls = []
+    transform = service.printed_page_image
+
+    def counted(path, **kwargs):
+        calls.append(path)
+        return transform(path, **kwargs)
+
+    def prepare():
+        start_together.wait(timeout=2)
+        return runtime.service.printed_page_for({'id': 'both-lanes'}, source, source_bytes, digest)
+
+    monkeypatch.setattr(service, 'printed_page_image', counted)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.submit(prepare), pool.submit(prepare)
+        previous = first.result()
+        assert previous == second.result()
+    assert calls == [source]
+    Image.new('RGB', (100, 100), 'black').save(source)
+    replacement_bytes = source.read_bytes()
+    new_input = runtime.service.printed_page_for(
+        {'id': 'both-lanes'}, source, replacement_bytes, sha256(replacement_bytes).hexdigest())
+    assert new_input != previous
+    with Image.open(new_input) as image:
+        assert image.getpixel((20, 20)) == 0
+
 @pytest.mark.parametrize('sources', [
     ['paddle_v6'], ['paddle_v6', 'qingtong'], ['paddle_v6', 'danzhengtong'],
     ['paddle_v6', 'qingtong', 'danzhengtong'],
@@ -158,6 +228,9 @@ def test_pending_survives_restart_and_only_queries_original_request(runtime):
     assert actual['fields']['拒收数量'] == '0'
     assert actual['date_check']['actual'] == '2025-10-27'
     assert actual['danzhengtong']['reqUuid'] == 'original-request'
+    assert actual['danzhengtong']['input_kind'] == 'full_page'
+    assert actual['danzhengtong']['input_url'] == (
+        f'/files/artifacts/{runtime.client.upload_input.parent.name}/{runtime.client.upload_input.name}')
     assert reopened.remote_detail(job_id)['status'] == 'applied'
     assert (runtime.client.uploads, runtime.client.submits, runtime.client.queries) == (1, 1, 2)
     assert reopened.database.list_results()[0]['id'] == result_id
@@ -377,6 +450,38 @@ def test_new_regular_retry_reuses_the_original_remote_submission(runtime):
     query(runtime, new_id)
     runtime.worker.step()
     assert runtime.store.remote_detail(new_id)['status'] == 'applied'
+    assert runtime.client.submits == runtime.client.uploads == 1
+
+
+def test_scoped_page_retry_submits_only_the_page_and_retains_stamp_evidence(runtime):
+    from receipt_ocr.application.retries import ResultRetryService
+
+    old_fields = {'客户名称': '先前本地客户', '签章要求': '测试客户专用章'}
+    old_stamp = {'method': 'danzhengtong', 'value': ['先前单证通印章', '匹配'], 'error': None,
+                 'details': {'seal_check': {'status': '匹配', 'recognized': '先前单证通印章'}}}
+    previous = {'overall': '需人工复核', 'review_status': '待复核', 'fields': old_fields,
+                'recognition_config': {'fields': ['paddle_v6'], 'seal': ['danzhengtong']},
+                'recognition_variants': {'seal': [old_stamp]}}
+    database = runtime.store.database
+    result_id = database.insert_result(filename='receipt.jpg', stored_name='saved.jpg',
+        preview_name='previous.jpg', task_id='', result=previous)
+    service = ResultRetryService(database, runtime.service.documents,
+        lambda record: runtime.directory / record['stored_name'], True, runtime.store, runtime.directory / 'samples')
+    task = service.enqueue([result_id], {'retry_scope': 'danzhengtong_page'})
+    job_id = task['items'][0]['id']
+    finish_regular(runtime)
+    pending = database.get_result(result_id)
+    assert pending['recognition_variants']['seal'] == [old_stamp]
+    assert pending['preview_url'].endswith('/previous.jpg')
+    assert runtime.worker.step()
+    runtime.client.ready = True
+    query(runtime, job_id)
+    assert runtime.worker.step()
+    assert runtime.store.remote_detail(job_id)['status'] == 'applied'
+    applied = database.get_result(result_id)
+    assert applied['recognition_variants']['seal'] == [old_stamp]
+    assert applied['recognition_variants']['date'][0]['method'] == 'danzhengtong'
+    assert not runtime.local_calls
     assert runtime.client.submits == runtime.client.uploads == 1
 
 

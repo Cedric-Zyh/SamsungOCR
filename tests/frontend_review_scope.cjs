@@ -8,7 +8,7 @@ const {createReviewDialog} = require('../static/modules/shell/review_dialog.mjs'
 const row = id => ({id, filename:`${id}.jpg`, fields:{客户名称:'甲客户'}, review_status:'待复核'});
 const page = (items, total=items.length, number=1) => ({items,total,page:number,page_size:100});
 function harness() {
-  const nodes = new Map(), requests = [], opened = [];
+  const nodes = new Map(), requests = [], opened = [], transitions = [];
   const $ = selector => {
     if (!nodes.has(selector)) nodes.set(selector, {value:'',textContent:'',innerHTML:'',disabled:false,
       listeners:{}, addEventListener(type, listener) { this.listeners[type] = listener; },
@@ -20,13 +20,15 @@ function harness() {
     URLSearchParams,AbortController,document:{body:{dataset:{activePage:'records'}}},window:{scrollY:30}};
   const options = {environment,ui:{$,$$:()=>[],toast(){}},reviewState:state,ReceiptWorkbench:workbench,
     api:async(url) => {requests.push(url);return options.response(url);},response:()=>page([row(1)]),
-    canLeaveReview:()=>options.leaveAllowed !== false,openReview:async id=>{opened.push(id);state.current=row(id);},
+    canLeaveReview:()=>options.leaveAllowed !== false,openReview:async (id, reviewOptions)=>{
+      opened.push(id); transitions.push(reviewOptions?.afterSave === true); state.current=row(id);
+    },
     showReviewEmpty:()=>{state.current=null;},showPage:page=>{environment.document.body.dataset.activePage=page;}};
   const navigationState = {};
   options.reviewNavigation = createReviewDialog({environment,ui:options.ui,navigationState,reviewState:state,
     recordsState:{},showPage:options.showPage});
   const queue = createReviewQueue(options);
-  return {queue,state,navigationState,$,requests,opened,options,environment};
+  return {queue,state,navigationState,$,requests,opened,transitions,options,environment};
 }
 
 test('filtered scope snapshots every filter and retains it through paging, refresh and next', async () => {
@@ -91,7 +93,21 @@ test('session progress does not count repeated saves twice and refreshing retain
   await h.queue.refreshReviewScope();
   assert(h.state.reviewDeferred.has(2));assert(h.state.reviewProcessed.has(1));
   await h.queue.continueReview();assert.equal(h.opened.at(-1),3);
+  assert.deepEqual(h.transitions, [false, true]);
   assert.equal(h.$('#review-session-progress').textContent,'已处理 1 张 · 待复核 1 张 · 稍后 1 张');
+});
+
+test('edits made after saving survive an empty response from the next-review lookup', async () => {
+  const h = harness();
+  await h.queue.startReviewScope({kind:'selected', ids:[1]});
+  let finish;
+  h.options.response = () => new Promise(resolve => { finish = resolve; });
+  const continuing = h.queue.continueReview();
+  h.state.reviewDirty = true;
+  finish(page([])); await continuing;
+  assert.equal(h.state.current.id, 1);
+  assert.equal(h.state.reviewDirty, true);
+  assert.deepEqual(h.transitions, [false]);
 });
 
 test('refresh keeps the source filters and current edits without restarting the session', async () => {

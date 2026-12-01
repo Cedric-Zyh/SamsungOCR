@@ -44,8 +44,11 @@ export function createApiClients(api) {
     samples: {
       list: revision => api(query('/api/samples', {revision})),
       queryDanzhengtong: ids => api('/api/samples/danzhengtong/jobs', {method: 'POST', json: {ids, action: 'query'}}),
+      retryDanzhengtong: (jobId, remoteId, branch) => api(`/api/samples/jobs/${encodeURIComponent(jobId)}/danzhengtong/retry`,
+        {method: 'POST', json: {remote_id: remoteId, branch}}),
       run: (filenames, mode) => api('/api/samples/run', {method: 'POST', json: {filenames, ...(mode ? {mode} : {})}}),
       progress: taskId => api(`/api/samples/tasks/${encodeURIComponent(taskId)}`),
+      stop: taskId => api(`/api/samples/tasks/${encodeURIComponent(taskId)}/stop`, {method: 'POST'}),
       classify: scope => api('/api/samples/classify', {method: 'POST', ...(scope ? {json: scope} : {})}),
       classifyRequirements: (company, scope = {}) => api('/api/samples/classify-requirements', {method: 'POST', json: {company, ...scope}}),
       importFiles: body => api('/api/samples/import', {method: 'POST', body}),

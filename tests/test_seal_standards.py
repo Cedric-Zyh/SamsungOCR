@@ -83,6 +83,66 @@ def test_manual_judgement_and_other_checks_are_preserved():
     assert apply_standard_check(item, standard())["overall"] != "通过"
 
 
+def corrected_source():
+    item = receipt(artifact(text="深圳测试有限公司收货专用章（7）"), artifact(1, text="其他公司章"))
+    item.update(id=21, filename="source.png")
+    reference = {**standard(), "recognized": REQUIREMENT, "recognized_source": "manual",
+                 "source_result_id": 21, "source_filename": "source.png", "source_kind": "receipt",
+                 "candidate_id": seal_candidates(item)[0]["id"]}
+    return item, reference
+
+
+@pytest.mark.parametrize("source_kind", ["receipt", "sample"])
+def test_standard_manual_text_applies_only_to_its_exact_source_crop(source_kind):
+    item, reference = corrected_source()
+    item["sample_center"] = source_kind == "sample"
+    reference["source_kind"] = source_kind
+    before = deepcopy(item)
+    result = apply_standard_check(item, reference)
+    assert result["seal_check"]["status"] == "匹配"
+    assert result["overall"] == "通过"
+    selected, other = result["seal_standard_check"]["candidates"]
+    assert selected["matched"] is True and other["matched"] is False
+    assert selected["recognized"] == REQUIREMENT
+    assert selected["recognized_source"] == "manual"
+    assert selected["ocr_recognized"] == seal_candidates(item)[0]["recognized"]
+    assert selected["ocr_text_status"] == "不匹配"
+    assert "人工校正" in result["seal_check"]["message"]
+    assert result["processing_artifacts"] == before["processing_artifacts"]
+    assert seal_candidates(item)[0]["text_status"] == "不匹配"
+    assert item == before
+
+
+@pytest.mark.parametrize("change", [
+    {"source_result_id": 22}, {"source_kind": "sample"}, {"source_filename": "other.png"},
+    {"candidate_id": "different-crop"}, {"recognized_source": "ocr"}, {"requirement": "不同公司章"},
+])
+def test_standard_manual_text_cannot_transfer_to_other_sources(change):
+    item, reference = corrected_source()
+    reference.update(change)
+    result = apply_standard_check(item, reference)
+    assert result["seal_standard_check"]["status"] == "unmatched"
+    assert result["seal_check"]["status"] != "匹配"
+    assert not any(c.get("recognized_source") == "manual" for c in result["seal_standard_check"]["candidates"])
+
+
+def test_standard_manual_text_cannot_bypass_a_shape_conflict_or_correct_the_requirement():
+    item, reference = corrected_source()
+    reference["shape"] = "ellipse"
+    result = apply_standard_check(item, reference)
+    assert result["seal_check"]["status"] == "不匹配"
+    reference.update(shape="round", recognized="不同公司章")
+    assert apply_standard_check(item, reference)["seal_standard_check"]["status"] == "unmatched"
+
+
+def test_standard_manual_text_cannot_resurrect_inactive_crop():
+    item, reference = corrected_source()
+    item["processing_artifacts"]["seals"][0]["pending"] = True
+    result = apply_standard_check(item, reference)
+    assert result["seal_standard_check"]["status"] == "unmatched"
+    assert all(c["id"] != reference["candidate_id"] for c in result["seal_standard_check"]["candidates"])
+
+
 def test_requirement_key_keeps_different_station_numbers_and_chinese_names_distinct():
     assert requirement_key("深圳 测试（１）") == requirement_key("深圳测试(1)")
     assert requirement_key("深圳测试（1）") != requirement_key("深圳测试（2）")
@@ -138,6 +198,10 @@ def test_registration_can_correct_standard_text_without_rewriting_source_ocr(app
     assert saved['recognized'] == REQUIREMENT
     assert saved['ocr_recognized'] == wrong
     assert saved['recognized_source'] == 'manual'
+    assert response.get_json()['result']['seal_check']['status'] == '匹配'
+    reopened = client.get(f'/api/results/{result_id}').get_json()
+    assert reopened['seal_check']['status'] == '匹配'
+    assert reopened['seal_standard_check']['candidates'][0]['ocr_recognized'] == wrong
     assert db.get_result(result_id)['processing_artifacts'] == before
     assert client.get('/api/seal-standards').get_json()['items'][0]['ocr_recognized'] == wrong
 

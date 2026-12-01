@@ -219,6 +219,9 @@ test('library filters all pages, resets pagination and selection, and runs only 
   $('#sample-filter-seal-source').value='qingtong_ocr';$('#sample-filter-seal-source').handlers.change();
   $('#sample-filter-seal').value='不匹配';$('#sample-filter-seal').handlers.change();
   assert.match($('#sample-clear-selection').textContent,/已选 0 张/);
-  await $('#sample-result-filters-run').handlers.click();
+  $('#sample-result-filters-run').handlers.click();
+  assert.equal($('#sample-run-scope').value,'filtered');
+  assert.deepEqual(calls,[]);
+  await $('#sample-run-confirm').handlers.click();
   assert.deepEqual(calls,[Array.from({length:8},(_,i)=>`match-${i}.jpg`)]);
 });

@@ -40,6 +40,7 @@ def _record_region_evidence(
         collection.artifacts.append(
             {
                 "index": index,
+                "page_box": region.page_box,
                 "color": region.color,
                 "role": region.role,
                 "shape": (

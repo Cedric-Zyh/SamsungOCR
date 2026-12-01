@@ -47,6 +47,42 @@ test('selected ring alternative shows its image and retains the unselected origi
   assert.match(html, /src="\/files\/artifacts\/test\/alternative.png\?preview=rgb"/);
 });
 
+test('adopted round recovery shows its actual input, selected output and retained candidates', () => {
+  const html = render([{
+    schema_version: 2, index: 0, color: 'red', shape: '圆形',
+    unwrapped_url: '/files/artifacts/test/recovered.png', unwrapped_text: '校准公司',
+    round_type_band_text: '收货专用章(2)', round_type_band_url: '/files/artifacts/test/center.png',
+    round_ring_recovery: {status: 'adopted', selected_id: 'chosen', agreeing_ids: ['chosen', 'check'],
+      message: '多种展开一致<核对>', source_url: '/files/artifacts/test/native.png',
+      input_url: '/files/artifacts/test/masked.png', band_url: '/files/artifacts/test/band.png',
+      border_url: '/files/artifacts/test/border.png',
+      primary: {unwrapped_url: '/files/artifacts/test/old.png', unwrapped_text: '旧公司'},
+      candidates: [{input_id: 'chosen', image_url: '/files/artifacts/test/recovered.png', text: '校准公司'},
+        {input_id: 'check', image_url: '/files/artifacts/test/check.png', text: '校准公司'},
+        {input_id: 'other', status: 'completed', image_url: '/files/artifacts/test/other.png', text: '其他<读数>'}]},
+  }]);
+  assert.match(html, /圆章环字校准/);
+  assert.match(html, /校准后的展开图（已采用）/);
+  assert.match(html, /多种展开一致&lt;核对&gt;/);
+  assert.match(html, /另一种展开（公司环字一致）/);
+  assert.match(html, /原展开图（保留核对）/);
+  assert.match(html, /旧公司|其他&lt;读数&gt;/);
+  assert.match(html, /src="\/files\/artifacts\/test\/recovered.png\?preview=rgb"/);
+  assert.match(html, /src="\/files\/artifacts\/test\/masked.png"/);
+  assert.match(html, /章型文字（单独核验）/);
+});
+
+test('unadopted round recovery keeps the original display and exposes why candidates were rejected', () => {
+  const html = render([{schema_version: 2, index: 0, color: 'red', shape: '圆形',
+    unwrapped_url: '/files/artifacts/test/old.png', unwrapped_text: '原公司',
+    round_ring_recovery: {status: 'not_adopted', message: '候选未一致，保留原结果',
+      candidates: [{image_url: '/files/artifacts/test/retry.png', text: '新公司'}]}}]);
+  assert.match(html, /候选未一致，保留原结果/);
+  assert.match(html, /查看未采用的校准候选/);
+  assert.match(html, /src="\/files\/artifacts\/test\/old.png\?preview=rgb"/);
+  assert.doesNotMatch(html, /校准后的展开图（已采用）/);
+});
+
 test('requirement input images appear in their own tab and escape OCR text', () => {
   const html = render([], 'signature_requirement');
   assert.match(html, /签章要求行原图/);

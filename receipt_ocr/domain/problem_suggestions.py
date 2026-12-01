@@ -8,6 +8,7 @@ import re
 
 from .fields.schema import PENDING_PROVIDER_FIELDS, PRINTED_FIELDS
 from .problem_seal_channels import seal_problem_channels
+from .sample_date_annotation import confirmed_sample_date
 
 
 _NOT_RUN = {'skipped', 'pending', 'queued', 'running', 'cancelled', 'not_run',
@@ -124,7 +125,8 @@ def suggest_problems(entry, result):
                 label = _provider_label(_text(variant.get('method'))) or '识别通道'
                 add('识别执行失败', f'{label}：{variant_failure}')
 
-    saved_date = _date(entry.get('actual_date')) if entry.get('date_present') is not False else None
+    annotated_date = confirmed_sample_date(entry)
+    saved_date = _date(annotated_date)
     required = _date(_mapping(entry.get('fields')).get('要求到货'))
     if saved_date and required and saved_date != required:
         add('原单日期不符', f'人工标注签收日期为 {saved_date}，要求到货日期为 {required}')
@@ -136,10 +138,7 @@ def suggest_problems(entry, result):
             add('识别执行失败', f'日期：{date_failure}')
         actual = _text(date_check.get('actual'))
         actual_date = _date(actual)
-        blank = (entry.get('date_present') is False
-                 or (entry.get('date_present') is not True
-                     and 'actual_date' in entry and isinstance(entry['actual_date'], str)
-                     and not entry['actual_date'].strip()))
+        blank = entry.get('date_present') is not True and isinstance(annotated_date, str) and not annotated_date.strip()
         if blank and actual:
             add('空白误识别日期', f'人工标注日期为空白，本次却识别为 {actual}')
         elif saved_date and actual_date and saved_date != actual_date:

@@ -2,7 +2,7 @@
 export function createTaskDrawer({environment, ui, progressState, renderWorkbenchRows, openManagedRecords}) {
   const {$, $$} = ui;
   const {document, window} = environment;
-  let trigger;
+  let trigger, closing = null;
   const tabs = {processing: ['queued', 'running'], remote: ['waiting_remote'], ready: ['ready'], failed: ['failed']};
   function chooseTab(tab) {
     progressState.workFilters = tabs[tab] || tabs.processing;
@@ -12,11 +12,28 @@ export function createTaskDrawer({environment, ui, progressState, renderWorkbenc
     if ($('#workbench-search')) $('#workbench-search').value = '';
     renderWorkbenchRows();
   }
-  function close() { $('#task-drawer')?.close(); }
+  function closeNow() {
+    const node = $('#task-drawer');
+    closing = null;
+    node?.classList.remove('is-closing');
+    if (node?.open) node.close();
+  }
+  function close() {
+    const node = $('#task-drawer');
+    if (!node?.open || closing) return;
+    node.classList.add('is-closing');
+    const animation = node.getAnimations?.().find(effect => effect.animationName === 'task-drawer-slide-out');
+    if (!animation) { closeNow(); return; }
+    closing = animation;
+    const finish = () => { if (closing === animation) closeNow(); };
+    animation.finished.then(finish, finish);
+  }
   function open(jobId = '') {
     const node = $('#task-drawer');
     if (!node?.showModal) return;
-    trigger = document.activeElement;
+    if (!node.open) trigger = document.activeElement;
+    closing = null;
+    node.classList.remove('is-closing');
     const job = progressState.queueJobs?.get(jobId);
     if (job) {
       chooseTab(job.status === 'failed' ? 'failed' : ['ready', 'awaiting_upload'].includes(job.status) ? 'ready'
@@ -72,7 +89,11 @@ export function createTaskDrawer({environment, ui, progressState, renderWorkbenc
     $('#open-task-drawer')?.addEventListener('click', () => open());
     $('#close-task-drawer')?.addEventListener('click', close);
     const node = $('#task-drawer');
+    node?.addEventListener('cancel', event => { event.preventDefault(); close(); });
     node?.addEventListener('close', () => {
+      if (node.open) return;
+      closing = null;
+      node.classList.remove('is-closing');
       document.body.classList.remove('task-drawer-open');
       $('#open-task-drawer')?.setAttribute('aria-expanded', 'false');
       if (trigger?.isConnected) trigger.focus({preventScroll: true});
@@ -85,14 +106,14 @@ export function createTaskDrawer({environment, ui, progressState, renderWorkbenc
     });
     $$('[data-task-tab]').forEach(button => button.addEventListener('click', () => chooseTab(button.dataset.taskTab)));
     $('#task-show-failures')?.addEventListener('click', () => chooseTab('failed'));
-    const viewRecords = () => { close(); openManagedRecords($('#progress-date').value); };
+    const viewRecords = () => { closeNow(); openManagedRecords($('#progress-date').value); };
     $('#task-view-records')?.addEventListener('click', viewRecords);
     document.addEventListener('click', event => {
       if (event.target.closest('[data-task-view-records]')) viewRecords();
       const button = event.target.closest('[data-open-task-job]');
       if (button) open(button.dataset.openTaskJob);
     });
-    window.addEventListener('hashchange', close);
+    window.addEventListener('hashchange', closeNow);
   }
   return {initialize, open, close, renderSummary};
 }

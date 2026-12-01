@@ -406,10 +406,26 @@ if (process.argv.includes('--render-samples')) {
   test('only the latest detail request may replace the review form', async () => {
     const h=harness(reviewFunctions), first=defer(),second=defer();
     let calls=0; h.context.api=()=>++calls===1?first.promise:second.promise;
-    const old=h.context.openReview(2),fresh=h.context.openReview(3);
+    const old=h.context.openReview(2, {afterSave: true}),fresh=h.context.openReview(3);
     second.resolve(row(3));await fresh;
     first.resolve(row(2));await old;
     assert.equal(h.state.current.id,3);assert.equal(h.context.location.hash,'#review/3');
+    assert.equal(h.$('#review-content').classList.contains('review-after-save'), false);
+  });
+
+  test('the post-save cue belongs to the newly opened review and clears on manual browsing', async () => {
+    const h = harness(reviewFunctions), next = defer();
+    h.context.getRecordBrowse = async () => null;
+    h.context.api = () => next.promise;
+    const opening = h.context.openReview(2, {afterSave: true});
+    assert.equal(h.$('#review-content').classList.contains('review-after-save'), false);
+    next.resolve(row(2)); await opening;
+    assert.equal(h.$('#review-content').classList.contains('review-after-save'), true);
+    assert.equal(h.$('[data-save-state]').textContent, '上一张已保存 ✓');
+    h.context.api = async () => row(3);
+    await h.context.openReview(3);
+    assert.equal(h.$('#review-content').classList.contains('review-after-save'), false);
+    assert.equal(h.$('[data-save-state]').textContent, '');
   });
 
   test('saving the current review invalidates any detail navigation still in flight', async () => {

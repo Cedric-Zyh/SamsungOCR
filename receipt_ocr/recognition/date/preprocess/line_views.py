@@ -8,31 +8,6 @@ from PIL import Image
 
 
 @timed_image('denoise', '去噪与干扰清理')
-def suppress_red_stamp(image: Image.Image) -> Image.Image:
-    """Suppress bright red ink while protecting dark handwriting.
-
-    A red-channel-only image makes the stamp light but also changes the
-    relative shape of black strokes.  Instead, start from luminance and
-    whiten only pixels that are both bright and strongly red.  Dark mixed
-    pixels at a stamp/pen intersection remain available to OCR.
-    """
-    rgb = np.asarray(image.convert("RGB")).copy()
-    red, green, blue = (rgb[:, :, index].astype(np.int16) for index in (0, 1, 2))
-    red_excess = red - np.maximum(green, blue)
-    bright_red = (
-        (red_excess >= 35)
-        & (np.minimum(green, blue) >= 140)
-        & (red >= 160)
-    )
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    # Keep dark handwriting that intersects a red stamp.  Whitening every
-    # chromatic pixel makes adjacent handwritten digits disappear after the
-    # stamp is removed.
-    gray[bright_red & (gray >= 140)] = 255
-    return Image.fromarray(gray).convert("RGB")
-
-
-@timed_image('denoise', '去噪与干扰清理')
 def remove_date_frame(image: Image.Image) -> Image.Image:
     """Erase long outside rules, protecting pen strokes crossing each rule."""
     rgb = np.asarray(image.convert("RGB")).copy()

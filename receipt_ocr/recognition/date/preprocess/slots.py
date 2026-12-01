@@ -1,6 +1,8 @@
 """Prepare year/month/day slot views without recognizing them."""
 from pathlib import Path
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image
+
+from receipt_ocr.imaging.printed_page import suppress_stamp_color
 
 def _save_date_slot_views(
     source: str | Path,
@@ -46,9 +48,7 @@ def _save_date_slot_views(
     output: dict[str, dict[str, Path]] = {}
     with Image.open(source) as opened:
         rgb = opened.convert("RGB")
-        red, green, blue = rgb.split()
-        max_channel = ImageChops.lighter(red, ImageChops.lighter(green, blue))
-        max_channel = ImageOps.autocontrast(max_channel, cutoff=1)
+        clean_line = suppress_stamp_color(rgb)
         for name, (left, right) in slots.items():
             box = (
                 round(rgb.width * left),
@@ -57,18 +57,10 @@ def _save_date_slot_views(
                 rgb.height,
             )
             raw_crop = rgb.crop(box)
-            clean_crop = max_channel.crop(box)
-            crop_red, crop_green, crop_blue = raw_crop.split()
-            crop_first_clean = ImageOps.autocontrast(
-                ImageChops.lighter(crop_red, ImageChops.lighter(crop_green, crop_blue)),
-                cutoff=1,
-            )
+            clean_crop = clean_line.crop(box)
             raw_path = destination / f"date-slot-{name}-original.jpg"
             clean_path = destination / f"date-slot-{name}-max-channel.png"
             white_path = destination / f"date-slot-{name}-max-channel-white.png"
-            crop_first_white_path = (
-                destination / f"date-slot-{name}-crop-first-max-channel-white.png"
-            )
             line_clean_path = (
                 destination / f"date-slot-{name}-max-channel-line-clean.png"
             )
@@ -118,13 +110,12 @@ def _save_date_slot_views(
                     Image.Resampling.LANCZOS,
                 ).save(line_clean_path)
             _date_slot_white_canvas(clean_crop).save(white_path)
-            _date_slot_white_canvas(crop_first_clean).save(crop_first_white_path)
             output[name] = {
                 "original": raw_path,
                 "processed": clean_path,
                 "line_clean": line_clean_path,
                 "white_processed": white_path,
-                "crop_first_white_processed": crop_first_white_path,
+                "crop_first_white_processed": white_path,
             }
     return output
 

@@ -6,28 +6,11 @@ from receipt_ocr.runtime.image_processing import timed_image
 from pathlib import Path
 import cv2
 import numpy as np
+from PIL import Image
 from ..runtime.execution import timed
 from .contracts import DateCropOutOfRange
 from .io import _read_image, _write_stage_image
-
-
-@timed_image('denoise', '去噪与干扰清理')
-def _remove_date_red_stamp(crop: np.ndarray) -> np.ndarray:
-    """Suppress red ink while preserving the observed dark stroke cores.
-
-    Saturated red is bright in the red channel even when its luminance is
-    low. Map that channel's 20..200 range to black..white, but retain the
-    original grayscale wherever red is below 100 (including red-tinted
-    black handwriting at stamp crossings). No strokes are reconstructed.
-    """
-    red = crop[:, :, 2]
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    cleaned = np.clip(
-        (red.astype(np.float64) - 20) * 255 / 180, 0, 255
-    ).astype(np.uint8)
-    dark_core = red < 100
-    cleaned[dark_core] = gray[dark_core]
-    return cleaned
+from .printed_page import suppress_stamp_color
 
 
 @timed('date_crop_generation')
@@ -41,6 +24,7 @@ def save_receipt_date_crop(
     raw_destination: str | Path | None = None,
     color_clean_destination: str | Path | None = None,
     left: float | None = None,
+    clean_page: Image.Image | None = None,
 ) -> tuple[float, float, float, float]:
     """Remove colored seal ink around the handwritten receiving date."""
     image = _read_image(source)
@@ -65,8 +49,13 @@ def save_receipt_date_crop(
         )
     if raw_destination:
         _write_stage_image(raw_destination, crop, ".jpg")
-    # Both displayed date lines and OCR derivatives share the same cleanup.
-    cleaned_gray = _remove_date_red_stamp(crop)
+    if clean_page is None:
+        clean_region = suppress_stamp_color(Image.fromarray(crop[:, :, ::-1]))
+    elif clean_page.size != (width, height):
+        raise ValueError("去印章色图片与原图尺寸不一致")
+    else:
+        clean_region = clean_page.crop((x1, y1, x2, y2))
+    cleaned_gray = np.asarray(clean_region)
     if color_clean_destination:
         _write_stage_image(color_clean_destination, cleaned_gray, ".png")
     gray = cleaned_gray

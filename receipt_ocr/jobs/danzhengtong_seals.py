@@ -10,7 +10,7 @@ from time import perf_counter
 from .danzhengtong_store import later, settings_identity
 from ..domain.remote_tasks import (
     remote_state, aggregate_remote, uncertain_submission, begin_upload,
-    begin_submission, accept_submission, fail_submission, finish_query,
+    begin_submission, accept_submission, fail_submission, finish_query, reset_seal_request,
 )
 from ..danzhengtong_errors import safe_error_text
 from ..persistence.database_clock import now_iso
@@ -20,6 +20,11 @@ from ..persistence.async_recognition_calls import record_transport_phase, finish
 
 def seal_state(task):
     return remote_state(task)
+
+
+def seal_storage(service, task, state=None):
+    remote_id = (state if state is not None else seal_state(task)).get('artifact_remote_id') or task['id']
+    return Path(service.documents.artifact_dir) / ('dzt-' + remote_id), '/files/artifacts/dzt-' + remote_id
 
 
 def pending_seal_submission(task):
@@ -63,8 +68,7 @@ def skip_unsubmitted_shippers(state, source=None):
 
 class SealRequests:
     def _seal_storage(self, task):
-        directory = Path(self.service.documents.artifact_dir) / ('dzt-' + task['id'])
-        return directory, '/files/artifacts/dzt-' + task['id']
+        return seal_storage(self.service, task)
 
     def _save_seals(self, task, state, **changes):
         encoded = json.dumps(state, ensure_ascii=False)
@@ -199,22 +203,27 @@ class SealRequests:
         if child is None:
             self._finish_seal_step(task, state)
             return True
+        recheck = child.get('retry_check', False)
         observed = now_iso()
         timeout = finish_query(submitted_at=child['submitted_at'], observed_at=observed, completed=False)
-        if timeout['status'] == 'failed':
+        if timeout['status'] == 'failed' and not recheck:
             child.update(timeout, call=finish_wait_timeout(child.get('call') or {}, observed, timeout['error']))
             self._finish_seal_step(task, state)
             return True
-        client = self._seal_client(task)
-        call = child['call']
+        call = child.get('call') or {}
+        empty_recheck = False
         started_at, started = trace_timestamp(), perf_counter()
         try:
+            client = self._seal_client(task)
             body = client.get_result(child['req_uuid'], timeout=(5, 15))
             data = body.get('data')
             if not isinstance(data, dict) or (data.get('commitResult') is not None
                                                and not isinstance(data['commitResult'], dict)):
                 raise ValueError('单证通印章查询返回格式错误')
             complete = bool(data.get('commitResult'))
+            empty_recheck = recheck and not complete
+            if recheck and complete:
+                call.pop('error', None)
             call = record_transport_phase(call, child, 'query', perf_counter() - started,
                                           trace_timestamp(), started_at=started_at, terminal=complete)
             call['seconds'] = round(call.get('seconds', 0) + call['transport']['spans'][-1]['seconds'], 4)
@@ -225,12 +234,20 @@ class SealRequests:
                 call, child, 'query', perf_counter() - started, trace_timestamp(),
                 started_at=started_at, status='failed')
             measured['seconds'] = round(call.get('seconds', 0) + measured['transport']['spans'][-1]['seconds'], 4)
-            child.update(error=safe_error_text(exc, client.settings), call=measured)
+            child.update(error=safe_error_text(exc, getattr(locals().get('client'), 'settings', None)), call=measured)
         observed = now_iso()
+        if empty_recheck:
+            reset_seal_request(child)
+            self._finish_seal_step(task, state, last_query_at=observed)
+            return True
+        child.pop('retry_check', None)
+        query_error = child.get('error', '')
         child.update(finish_query(submitted_at=child['submitted_at'], observed_at=observed,
-                                  completed=child['status'] == 'completed', error=child.get('error', '')),
+                                  completed=child['status'] == 'completed', error=query_error),
                      query_count=child.get('query_count', 0) + 1)
         if child['status'] == 'failed':
+            if recheck and query_error:
+                child['error'] = query_error
             child['call'] = finish_wait_timeout(child['call'], observed, child['error'])
         if not child['error']:
             child.pop('error')

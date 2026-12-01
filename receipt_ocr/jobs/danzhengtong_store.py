@@ -54,6 +54,20 @@ class DanzhengtongOperations:
 
     remote_public = staticmethod(remote_public)
 
+    def page_seal_requirement(self, job, source_hash):
+        result_id = job['result_id'] or job['target_result_id']
+        if result_id:
+            snapshot = json.loads(job['branch_snapshot_json'] or '{}').get('snapshot') or {}
+            if snapshot.get('source_hash') and snapshot['source_hash'] != source_hash:
+                return ''
+            with self.database.connect() as con:
+                row = con.execute("""SELECT json_extract(result_json, '$.fields.签章要求')
+                    FROM results WHERE id=? AND deleted_at=''""", (result_id,)).fetchone()
+            if row and row[0]:
+                return row[0]
+        options = json.loads(job['payload_json'])
+        return (options.get('previous_fields') or {}).get('签章要求', '')
+
     def attach_remote(self, items, con):
         rows = {}
         ids = [item['id'] for item in items]
@@ -66,7 +80,7 @@ class DanzhengtongOperations:
             item['danzhengtong'] = rows.get(item['id'])
         return items
 
-    def ensure_remote(self, con, job, *, resubmit=False, plan=None, independent=False):
+    def ensure_remote(self, con, job, *, resubmit=False, plan=None, independent=False, reuse_previous=True):
         existing = con.execute('SELECT * FROM danzhengtong_jobs WHERE job_id=? AND active=1', (job['id'],)).fetchone()
         if existing and not resubmit:
             return existing['id']
@@ -86,7 +100,7 @@ class DanzhengtongOperations:
             if result is None:
                 raise ValueError('原记录已删除，不能提交单证通')
             revision = result_revision(result)
-            if not resubmit:
+            if not resubmit and reuse_previous:
                 previous = con.execute('''SELECT * FROM danzhengtong_jobs
                     WHERE result_id=? AND active=1 AND job_id<>? ORDER BY created_at DESC LIMIT 1''',
                     (result_id, job['id'])).fetchone()
@@ -120,6 +134,9 @@ class DanzhengtongOperations:
         seals = {'version': 2, 'prepared': not seal_required, 'requests': [],
                  'seal_required': seal_required, 'page_required': page_required,
                  'page': {'status': 'queued' if page_required else 'skipped', 'error': '', 'next_query_at': ''}}
+        options = json.loads(job['payload_json'])
+        if options.get('_sample_execution_mode') or options.get('_record_retry_scope'):
+            seals['apply_failed_branches'] = True
         retains_local = resubmit or independent and job['status'] in {'succeeded', 'failed'}
         seals['run_link'] = RemoteRunLink.create(remote_id,
             local_attachment(job, retaining_local=retains_local,
@@ -383,6 +400,7 @@ class DanzhengtongOperations:
                 message = result_timeout_error(remote_state(dict(remote)))
                 status = 'failed' if message else 'applied'
                 self.database.result_writes.apply_remote_result(current['id'], combined, connection=con)
+                self._recognition_saved(con, job, current['id'], combined, remote=remote)
                 if message:
                     con.execute("UPDATE recognition_jobs SET status='failed',error_message=?,finished_at=? WHERE id=?",
                                 (message, now_iso(), job['id']))

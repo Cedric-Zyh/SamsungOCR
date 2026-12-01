@@ -14,9 +14,9 @@ import json
 RULE_VERSIONS = {
     'date_comparison': '2026-11-11.1',
     'seal_comparison': '2026-11-11.1',
-    'evidence_selection': '2026-11-12.2',
+    'evidence_selection': '2026-11-17.1',
     'overall_decision': '2026-11-12.1',
-    'seal_standard': '2026-11-11.1',
+    'seal_standard': '2026-11-17.1',
     'seal_layout': '2026-11-11.1',
     'company_name_correction': '2026-11-11.1',
 }

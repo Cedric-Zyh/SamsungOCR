@@ -25,8 +25,9 @@ PROGRESS_STAGE_LABELS = {
 
 
 class JobStore(DanzhengtongOperations):
-    def __init__(self, database):
+    def __init__(self, database, *, standards_database=None):
         self.database = database
+        self.standards_database = standards_database if standards_database is not None else database
 
     def initialize(self):
         from .schema import initialize_jobs
@@ -111,6 +112,8 @@ class JobStore(DanzhengtongOperations):
         if output['status'] == 'queued' and not output['start_requested']:
             output['status'] = 'ready'
         options = json.loads(job['payload_json'])
+        if options.get('_record_retry_scope'):
+            output['retry_scope'] = options['_record_retry_scope']
         if current_settings is not None and not options.get('_independent_dzt') and job['status'] in ('awaiting_upload', 'queued', 'failed'):
             options = options_with_current_settings(options, current_settings)
         plan = options.get('recognition_config')
@@ -258,6 +261,10 @@ class JobStore(DanzhengtongOperations):
                 active = con.execute("SELECT id FROM recognition_jobs WHERE target_result_id=? AND status IN ('queued','running')", (result_id,)).fetchone()
                 if active is not None:
                     raise ValueError('所选回单已在等待识别或识别中，请等待该次任务完成')
+                if options[result_id].get('_record_retry_scope') and con.execute('''SELECT 1
+                    FROM danzhengtong_jobs WHERE result_id=? AND active=1
+                    AND (status IN ('queued','submitting','waiting','received') OR lease_until<>'')''', (result_id,)).fetchone():
+                    raise ValueError('该回单正在等待单证通，请等待当前任务结束后再重试')
                 rows.append(row)
             con.execute('''INSERT INTO batch_tasks
                 (id,name,created_at,updated_at,status,total,ocr_backend,seal_recognition_mode,recognition_config,execution_mode)
@@ -297,6 +304,11 @@ class JobStore(DanzhengtongOperations):
                     raise ValueError('原记录已删除，不能重试')
                 if con.execute("SELECT 1 FROM recognition_jobs WHERE target_result_id=? AND status IN ('queued','running') AND id!=?", (target, job_id)).fetchone():
                     raise ValueError('该回单已有重试任务')
+                if payload.get('_record_retry_scope', '').startswith('danzhengtong_'):
+                    if con.execute('''SELECT 1 FROM danzhengtong_jobs WHERE result_id=? AND active=1
+                        AND (status IN ('queued','submitting','waiting','received') OR lease_until<>'')''', (target,)).fetchone():
+                        raise ValueError('该回单正在等待单证通，请等待当前任务结束后再重试')
+                    con.execute('UPDATE danzhengtong_jobs SET active=0 WHERE job_id=? AND active=1', (job_id,))
                 revision = result_revision(row)
                 payload['previous_fields'] = json.loads(row['result_json']).get('fields', {})
             con.execute("""UPDATE recognition_jobs SET status='queued',start_requested=1,target_result_id=?,source_revision=?,
@@ -400,7 +412,8 @@ class JobStore(DanzhengtongOperations):
             if has_remote(scope_plan(options)):
                 options['_independent_dzt'] = True
                 if options.get('_execution_scope') != 'local':
-                    self.ensure_remote(con, row, plan=scope_plan(options))
+                    self.ensure_remote(con, row, plan=scope_plan(options),
+                                       reuse_previous=not options.get('_record_retry_scope'))
             timestamp = now_iso()
             con.execute("UPDATE recognition_jobs SET status='running',started_at=?,attempt=attempt+1,error_message='',progress_json='{}',payload_json=? WHERE id=?",
                         (timestamp, json.dumps(options, ensure_ascii=False), row['id']))
@@ -415,6 +428,14 @@ class JobStore(DanzhengtongOperations):
             remote = con.execute('SELECT plan_json FROM danzhengtong_jobs WHERE job_id=? AND active=1', (row['id'],)).fetchone()
             claimed['_has_dzt_task'] = bool(remote)
             claimed['_dzt_plan'] = json.loads(remote['plan_json']) if remote else {}
+            if options.get('_record_retry_scope') and row['target_result_id']:
+                current = con.execute("SELECT * FROM results WHERE id=? AND deleted_at=''", (row['target_result_id'],)).fetchone()
+                saved = con.execute('''SELECT branch_snapshot_json FROM recognition_jobs
+                    WHERE COALESCE(result_id,target_result_id)=? AND branch_snapshot_json<>'{}'
+                    ORDER BY rowid DESC LIMIT 1''', (row['target_result_id'],)).fetchone()
+                if current is not None:
+                    claimed['_retry_base'] = self.database._row_to_result(current)
+                    claimed['_retry_saved'] = json.loads(saved['branch_snapshot_json']) if saved else {}
             return claimed
 
     def update_progress(self, claimed, event):
@@ -467,6 +488,12 @@ class JobStore(DanzhengtongOperations):
         """Allow specialized queues to finalize identity within the result transaction."""
         return job, result
 
+    def _merge_result(self, con, job, result, snapshot, *, error):
+        return result, snapshot
+
+    def _recognition_saved(self, con, job, result_id, result, *, remote=None):
+        """Allow specialized queues to record derived annotations atomically."""
+
     def finish(self, claimed, result=None, preview_name='', error='', *, recognition_calls=None, remote_only=False):
         """Commit the result and final job state together, preventing duplicate rows on restart."""
         result = dict(result) if result is not None else None
@@ -517,10 +544,13 @@ class JobStore(DanzhengtongOperations):
                                 snapshot['results'][stage] = [{'method': method, 'error': error}
                                                              for method in methods if method != 'danzhengtong']
                         result = mark_danzhengtong_pending(result, snapshot['config'])
+                result, snapshot = self._merge_result(con, job, result, snapshot, error=error)
                 result.setdefault('queue', {}).update(job_id=job['id'], attempt=job['attempt'])
                 result_id = self.database.insert_result(filename=job['filename'], stored_name=job['stored_name'],
                     preview_name=preview_name if not error else '', task_id=job['task_id'], result=result,
                     error_type='识别失败' if error else '', error_message=error, _connection=con)
+            if status == 'succeeded' and result_id and result is not None:
+                self._recognition_saved(con, job, result_id, result, remote=remote if remote_only else None)
             if status != 'cancelled':
                 self.database.save_recognition_calls(job['filename'], trace,
                     result_id=result_id or target, run_key=f"{job['id']}:{job['attempt']}",

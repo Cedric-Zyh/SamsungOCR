@@ -317,7 +317,7 @@ def export_statistics(center, *, company='', requirement='', task_id='', tab='se
                      ('wrong_date', '日期识别错误'), ('date_missed', '有日期但未识别'),
                      ('date_spurious', '空白日期误识别')]
     batch = next((batch for batch in data['batches'] if batch['id'] == task_id), None)
-    scope = f"{batch['name']} · {batch['created_at']} · {batch['total']} 张" if batch else '每张样单最近一次测试'
+    scope = f"最新结果所属批次 · {batch['name']} · {batch['created_at']}" if batch else '每张样单的最新结果'
     context = [['客户公司', company or '全部公司', '统计范围', scope],
                ['签章要求', requirement or '全部签章要求', '筛选条件', FILTERS[selected]],
                ['识别通道', columns[0]['label'] if channel else '全部通道', '导出样单数', len(rows)]]

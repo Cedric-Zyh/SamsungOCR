@@ -2,10 +2,12 @@
 from threading import RLock
 
 from receipt_ocr.api.revisions import with_review_revision
+from receipt_ocr.domain.decision import pending_danzhengtong_stages
 from receipt_ocr.domain.fields.schema import derive_signature_check
 from receipt_ocr.domain.seal_standards import apply_standard_check
 from receipt_ocr.jobs.worker import JobWorker
 from receipt_ocr.persistence.database import Database
+from receipt_ocr.persistence.job_views import PUBLIC_COLUMNS
 from .dependencies import SampleDependencies
 from .jobs import SampleJobService, SampleJobStore
 from .library import SampleLibrary
@@ -14,7 +16,8 @@ from .thumbnails import SampleThumbnails
 from .annotations import SampleAnnotations
 from .company_marks import SampleCompanyMarks
 from .execution import sample_execution_options
-from .result_filters import project_sample_seal_result
+from .result_filters import is_current_sample_result, project_sample_seal_result, sample_job_rows_sql
+from .remote_status import describe_cancelled, describe_timeouts, sample_remote_status
 from .urls import sample_urls
 
 
@@ -38,13 +41,14 @@ class SampleCenter:
         self.library = SampleLibrary(dependencies.paths, self.database)
         self.thumbnails = SampleThumbnails(self.database.path.parent / 'thumbnails')
         self.annotations = SampleAnnotations(self.library)
-        self.store = SampleJobStore(self.database, self.library)
+        self.store = SampleJobStore(self.database, self.library, standards_database=dependencies.database)
         self.store.initialize()
         from receipt_ocr.samples.preservation import (
-            restore_previous_sample_results, repair_preserved_sample_footers,
+            restore_previous_sample_results, restore_previous_regular_results, repair_preserved_sample_footers,
             refresh_sample_date_choices, refresh_sample_seal_contacts,
         )
         restore_previous_sample_results(self.store)
+        restore_previous_regular_results(self.store)
         repair_preserved_sample_footers(self.store)
         refresh_sample_date_choices(self.store)
         refresh_sample_seal_contacts(self.store)
@@ -78,10 +82,29 @@ class SampleCenter:
 
     def result(self, result_id):
         try:
-            item = self.database.get_result(result_id)
+            with self.database.connect() as con:
+                con.execute('BEGIN')
+                if not is_current_sample_result(con, result_id):
+                    raise KeyError(result_id)
+                item = self.database.get_result(result_id, _connection=con)
         except KeyError as exc:
             raise SampleNotFound(result_id) from exc
-        return self.project_result(item)
+        item = self.project_result(item)
+        pending = pending_danzhengtong_stages(item)
+        if pending:
+            with self.database.connect() as con:
+                stopped = con.execute("""SELECT 1 FROM danzhengtong_jobs
+                    WHERE result_id=? AND active=1 AND status='cancelled'""", (result_id,)).fetchone()
+            if stopped:
+                describe_cancelled(item, pending)
+        from receipt_ocr.domain.remote_tasks import RESULT_WAIT_TIMEOUT_ERROR
+        if any(issue.get('message') == RESULT_WAIT_TIMEOUT_ERROR for issue in item.get('review_issues') or []):
+            with self.database.connect() as con:
+                row = con.execute(f'''SELECT {PUBLIC_COLUMNS} FROM danzhengtong_jobs
+                    WHERE result_id=? AND status='failed' ORDER BY rowid DESC LIMIT 1''', (result_id,)).fetchone()
+            if row:
+                describe_timeouts(item, sample_remote_status(row))
+        return item
 
     def catalog(self):
         return self.library.catalog()
@@ -112,11 +135,19 @@ class SampleCenter:
 
     def history(self):
         with self.database.connect() as con:
-            rows = con.execute("""SELECT j.filename,j.status,j.created_at,j.finished_at,
-                j.error_message,j.result_id,
+            rows = con.execute(f"""SELECT j.filename,j.status,j.created_at,j.finished_at,
+                j.error_message,r.id AS result_id,
                 COALESCE(json_extract(j.payload_json,'$._sample_execution_mode'),'') AS execution_mode
-                FROM recognition_jobs j ORDER BY j.rowid DESC LIMIT 200""").fetchall()
+                FROM recognition_jobs j
+                LEFT JOIN results r ON r.id=j.result_id AND r.deleted_at=''
+                WHERE j.rowid IN ({sample_job_rows_sql()})
+                ORDER BY j.rowid DESC LIMIT 200""").fetchall()
         return [dict(row) for row in rows]
+
+    def retry_danzhengtong(self, job_id, remote_id, branch):
+        with self._lifecycle_lock:
+            self._require_open()
+            return self.store.retry_danzhengtong_branch(job_id, remote_id, branch)
 
     def review_history(self, result_id):
         name = self.result(result_id)['filename']

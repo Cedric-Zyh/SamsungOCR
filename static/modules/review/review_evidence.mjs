@@ -43,6 +43,27 @@ export function createReviewEvidence({environment, ui, reviewState, api, service
 
   function modernSealInputChain(item, typeBandLabel, unwrapLabel) {
     const oriented = item.color_isolated_oriented_url || item.color_isolated_url;
+    const recovery = item.round_ring_recovery;
+    if (recovery?.status === 'adopted') {
+      const primary = recovery.primary || {};
+      const candidates = (recovery.candidates || []).filter(candidate => candidate.image_url);
+      const checks = candidates.map(candidate => artifactCard(
+        candidate.input_id === recovery.selected_id ? '已采用的校准展开'
+          : recovery.agreeing_ids?.includes(candidate.input_id) ? '另一种展开（公司环字一致）'
+          : candidate.status === 'failed' ? '校准候选（识别失败，未采用）'
+          : candidate.status === 'duplicate' ? '同图候选（未重复识别）' : '校准候选（未采用）',
+        candidate.image_url, candidate.text || candidate.raw_text || '', true)).join('');
+      return `<section class="seal-input-chain"><h5>圆章环字校准</h5><small>${escapeHtml(recovery.message || '多种展开读到完整公司名称，已采用校准结果。')}</small><div class="artifact-grid">${
+        artifactCard('校准取字图（原图章色笔画）', recovery.source_url)
+      }${artifactCard('章内笔画覆盖后（校准展开来源）', recovery.input_url)}${
+        artifactCard('校准后的环形文字带', recovery.band_url)
+      }${artifactCard('校准后的展开图（已采用）', item.unwrapped_url, item.unwrapped_text || '', true)}${
+        artifactCard('校准边框核对图', recovery.border_url)
+      }${artifactCard('章型文字（单独核验）', item.round_type_band_url, item.round_type_band_text || '')
+      }</div><details><summary>原展开与全部校准候选</summary><div class="artifact-grid">${
+        artifactCard('原展开图（保留核对）', primary.unwrapped_url, primary.unwrapped_text || '', true)
+      }${checks}</div></details></section>`;
+    }
     if (item.double_border_layout?.status === 'adopted') {
       const primary = item.double_border_layout.primary;
       return `<section class="seal-input-chain"><h5>印章分区识别</h5><small>依据内外椭圆边框与两侧空白，完整展开公司名称；章型文字单独识别，底部网址单独保留。</small><div class="artifact-grid">${
@@ -175,7 +196,12 @@ export function createReviewEvidence({environment, ui, reviewState, api, service
           : '<small>未检测到横向文字，环形 OCR 直接读取旋正后的整章图。</small>';
     const manualLayout = item.horizontal_text_policy?.skipped_horizontal_search === true
       ? '<small>标准章人工设置：无横排文字；已跳过横排定位、多角度搜索及增强重试。</small>' : '';
-    return `<section class="seal-input-chain"><h5>印章 OCR 输入链路</h5>${manualLayout}${missing}<div class="artifact-grid">${cards}</div></section>`;
+    const recoveryNote = recovery?.status === 'not_adopted'
+      ? `<small>${escapeHtml(recovery.message || '校准证据不足，保留原展开结果。')}</small><details><summary>查看未采用的校准候选</summary><div class="artifact-grid">${
+        (recovery.candidates || []).map(candidate => artifactCard('校准候选（未采用）',
+          candidate.image_url, candidate.text || candidate.raw_text || '', true)).join('')
+      }</div></details>` : '';
+    return `<section class="seal-input-chain"><h5>印章 OCR 输入链路</h5>${manualLayout}${missing}<div class="artifact-grid">${cards}</div>${recoveryNote}</section>`;
   }
 
   function modernSealReads(item) {

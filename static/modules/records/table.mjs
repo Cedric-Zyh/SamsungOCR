@@ -3,7 +3,7 @@ import {escapeHtml} from '../core/ui.mjs';
 import {activeFilterEntries} from './record_filters.mjs';
 
 export function createRecordTable({environment, ui, recordsState, currentFilters, recordRow,
-  toggleSelected, startRecordsReview, openProcessHistory, deleteRecords, retryOne}) {
+  toggleSelected, startRecordsReview, openProcessHistory, deleteRecords}) {
   const {document, window, location} = environment;
   const {$, $$} = ui;
   function showRecordEmptyState({failed = false, message = ''} = {}) {
@@ -21,6 +21,11 @@ export function createRecordTable({environment, ui, recordsState, currentFilters
 
   function renderRecords({background, scrollToTable}) {
     const body = $('#records-body');
+    const {recordReturnId, recordReturnIndex} = recordsState;
+    if (recordReturnIndex != null) {
+      recordsState.recordReturnId = null;
+      recordsState.recordReturnIndex = null;
+    }
     $('#record-filter-status').textContent = `已加载 ${recordsState.records.length} 张回单`;
     $('#record-filter-status').classList.add('sr-only');
     if (!recordsState.records.length) showRecordEmptyState();
@@ -31,6 +36,7 @@ export function createRecordTable({environment, ui, recordsState, currentFilters
       const keepFocus = background && body.contains?.(active);
       const focusTarget = !keepFocus ? '' : active.matches?.('.record-select') ? `.record-select[value=${JSON.stringify(String(active.value))}]`
         : active.dataset.openReview ? `[data-open-review="${Number(active.dataset.openReview)}"].${active.classList.contains('record-file-link') ? 'record-file-link' : 'row-review'}`
+        : active.dataset.recordRetryMenu ? `[data-record-retry-menu="${Number(active.dataset.recordRetryMenu)}"]`
         : active.dataset.moreRecord ? `[data-more-record="${Number(active.dataset.moreRecord)}"]` : '';
       body.innerHTML = recordsState.records.map(recordRow).join('');
       if (focusTarget) $(focusTarget, body)?.focus({preventScroll: true});
@@ -50,7 +56,14 @@ export function createRecordTable({environment, ui, recordsState, currentFilters
       })));
       $$('[data-delete-row]', body).forEach(button => button.addEventListener('click', () => deleteRecords([Number(button.dataset.deleteRow)])));
       $$('[data-delete-job]', body).forEach(button => button.addEventListener('click', () => deleteRecords([`job:${button.dataset.deleteJob}`])));
-      $$('[data-retry-row]', body).forEach(button => button.addEventListener('click', () => retryOne(Number(button.dataset.retryRow), button)));
+      if (recordReturnIndex != null && document.body.dataset.activePage === 'records') {
+        const target = recordReturnId ? $(`[data-open-review="${Number(recordReturnId)}"]`, body) : null;
+        const returnedRow = target?.closest('tr');
+        returnedRow?.classList.add('record-return-target');
+        const row = returnedRow || $(`tr:nth-child(${recordReturnIndex + 1})`, body);
+        row?.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
+        (target || (row && $('button:not(:disabled), input:not(:disabled)', row)))?.focus({preventScroll: true});
+      }
     }
     if (scrollToTable) {
       const table = $('.record-filter-table');

@@ -1,4 +1,5 @@
 import {receivingObservedComponents} from './receiving_components.mjs';
+import {dateTextDifference, sealTextDifference} from './comparison_marks.mjs';
 
 /**
  * Field confirmation editors for the review form.
@@ -8,17 +9,29 @@ import {receivingObservedComponents} from './receiving_components.mjs';
  */
 export function createReviewEditors({ReceiptWorkbench, $, $$, statusPill, escapeHtml, setReviewDirty}) {
   function setupDateConfirmation(item, content) {
-    let model = ReceiptWorkbench.dateReview(item.fields?.['要求到货'] || item.date_check?.required, item.date_check?.actual);
+    let required = item.fields?.['要求到货'] || item.date_check?.required || '';
+    const observed = item.date_check?.actual_display || item.date_check?.actual || '';
+    let model = ReceiptWorkbench.dateReview(required, item.date_check?.actual);
     let confirmed = !!model.actual && item.date_check?.source === '人工复核';
     let autoConfirmed = !confirmed && !!model.actual && item.date_check?.status === '匹配' && item.date_check?.reliable === true;
     let edited = false;
     const actual = $('[name=actual_date]', content), editor = $('[name=date_correction]', content);
     const same = $('[data-date-choice=same]', content), different = $('[data-date-choice=different]', content);
     function renderValue() {
+      const decided = confirmed || autoConfirmed;
+      const comparison = (item.date_check?.status === '不匹配' || confirmed && edited)
+        ? dateTextDifference(required, decided ? model.actual : observed) : null;
+      const expected = $('[data-date-comparison]', content), result = $('[data-date-result]', content);
+      const expectedMarkup = `<span>要求到货 <b>${comparison?.[0] || escapeHtml(required || '未提供')}</b></span>`;
+      const resultMarkup = `<span>识别到的签收日期</span><b>${(!decided && comparison?.[1]) || escapeHtml(observed || '未识别')}</b>`;
+      if (expected.innerHTML !== expectedMarkup) expected.innerHTML = expectedMarkup;
+      if (result.innerHTML !== resultMarkup) result.innerHTML = resultMarkup;
       actual.value = model.actual;
-      $('[name=actual_date_confirmed]', content).value = String(confirmed || autoConfirmed);
+      $('[name=actual_date_confirmed]', content).value = String(decided);
       $('[data-date-accept]', content).disabled = !model.actual;
-      $('[data-confirmed-date-value]', content).textContent = model.actual;
+      const confirmedValue = $('[data-confirmed-date-value]', content);
+      if (decided && comparison) confirmedValue.innerHTML = comparison[1];
+      else confirmedValue.textContent = model.actual;
       $('[data-date-save-note]', content).textContent = edited ? '待保存' : '已保存';
       $('[data-date-confirmed]', content).classList.toggle('hidden', !(confirmed || autoConfirmed));
       $('[data-date-result]', content).classList.toggle('hidden', confirmed || autoConfirmed);
@@ -52,9 +65,9 @@ export function createReviewEditors({ReceiptWorkbench, $, $$, statusPill, escape
       (model.choice === 'different' || !model.required ? editor : same).focus();
     });
     $('[name="field:要求到货"]', content)?.addEventListener('input', event => {
-      model = ReceiptWorkbench.dateReview(event.target.value, '');
+      required = event.target.value;
+      model = ReceiptWorkbench.dateReview(required, '');
       confirmed = false; autoConfirmed = false; edited = true;
-      $('[data-date-comparison]', content).innerHTML = `<span>要求到货 <b>${escapeHtml(event.target.value || '未提供')}</b></span>`;
       render();
     });
     render();
@@ -62,6 +75,7 @@ export function createReviewEditors({ReceiptWorkbench, $, $$, statusPill, escape
 
   function setupSealConfirmation(item, content) {
     const input = $('[name=seal_text]', content), decision = $('[name=seal_confirmed_match]', content);
+    let requirement = item.fields?.['签章要求'] || '';
     input.value = item.seal_check?.recognized || '';
     const humanConfirmed = item.seal_check?.human_confirmed_match;
     const standard = item.seal_standard_check;
@@ -73,7 +87,14 @@ export function createReviewEditors({ReceiptWorkbench, $, $$, statusPill, escape
     function render() {
       const hasDecision = typeof confirmed === 'boolean' || autoConfirmed;
       decision.value = typeof confirmed === 'boolean' ? String(confirmed) : '';
-      $('[data-seal-value]', content).textContent = input.value.trim() || '未识别';
+      const recognized = input.value.trim();
+      const comparison = !edited && item.seal_check?.status === '不匹配' ? sealTextDifference(requirement, recognized,
+        item.seal_check.comparison_policy === 'strict_text' && typeof humanConfirmed !== 'boolean') : null;
+      const expected = $('[data-seal-comparison]', content), value = $('[data-seal-value]', content);
+      const expectedMarkup = `<span>签章要求 <b>${comparison?.[0] || escapeHtml(requirement || '未提供')}</b></span>`;
+      if (expected.innerHTML !== expectedMarkup) expected.innerHTML = expectedMarkup;
+      if (comparison) value.innerHTML = comparison[1];
+      else value.textContent = recognized || '未识别';
       const components = $('[data-seal-observed-components]', content);
       const showComponents = observed && !hasDecision && input.value === (item.seal_check?.recognized || '')
         && (observed.purposeConflict || observed.numberStatus === 'conflict'
@@ -103,7 +124,7 @@ export function createReviewEditors({ReceiptWorkbench, $, $$, statusPill, escape
     input.addEventListener('input', () => { confirmed = undefined; autoConfirmed = false; edited = true; render(); });
     $('[name="field:签章要求"]', content)?.addEventListener('input', event => {
       confirmed = undefined; autoConfirmed = false; edited = true;
-      $('[data-seal-comparison]', content).innerHTML = `<span>签章要求 <b>${escapeHtml(event.target.value || '未提供')}</b></span>`;
+      requirement = event.target.value;
       render();
     });
     render();

@@ -1,13 +1,13 @@
 import {escapeHtml} from '../core/ui.mjs';
 import {receivingObservedComponents} from './receiving_components.mjs';
+import {sealImageUrl} from './page_location.mjs';
 import {savedSealText, savedSealComponents, sealProcessingSteps,
-  isDanzhengtongSealArtifact, danzhengtongProcessedUrl} from './seal_component_fields.mjs';
+  isDanzhengtongSealArtifact, danzhengtongProcessedUrl, rgbSealPreview} from './seal_component_fields.mjs';
 
 const objects = value => Array.isArray(value) ? value.filter(row => row && typeof row === 'object') : [];
 const strings = value => Array.isArray(value) ? value.filter(text => typeof text === 'string') : [];
 const compact = value => String(value || '').replace(/\s+/gu, '');
-export const sealImageUrl = value => typeof value === 'string' && value.startsWith('/files/')
-  && !/[\\\u0000-\u001f]/u.test(value) && !value.split(/[/?#]/u).includes('..') ? value : '';
+export {sealImageUrl};
 const purposePattern = /^(.*?)(收[^①-⑳()（）\d０-９]{1,4}专用章)([①-⑳]|\([0-9０-９]{1,3}\)|（[0-9０-９]{1,3}）|[0-9０-９]{1,3})?$/u;
 
 export function mergeSealArtifacts(items) {
@@ -81,9 +81,11 @@ export function sealWorkspaceLabel(item, index) {
 }
 
 export function sealWorkspaceModel(item) {
+  const page = item.pageLocation || {};
   if (isDanzhengtongSealArtifact(item)) {
     const original = [item.input_url, item.color_isolated_url, item.original_url].map(sealImageUrl).find(Boolean) || '';
     const processed = sealImageUrl(danzhengtongProcessedUrl(item));
+    const crop = !item.fallback_upload && sealImageUrl(item.original_url);
     const resultText = savedSealText(item);
     const fields = [
       {label: '印章颜色', value: item.provider_color || '', url: processed},
@@ -94,10 +96,11 @@ export function sealWorkspaceModel(item) {
     const imageMessage = item.returned_image_status === 'disabled' ? '已关闭单证通旋正图下载'
       : item.returned_image_status === 'pending' ? '单证通旋正图正在后台下载'
         : missing ? '单证通未返回旋正图' : '单证通旋正图未能取回';
-    return {adopted: false, managed: false, remote: true, selected: '', text: resultText,
+    return {...page, adopted: false, managed: false, remote: true, selected: '', text: resultText,
       emptyText: '单证通尚未返回印章文字', status: ['匹配', '部分匹配', '不匹配', '未识别', '识别失败', '未运行', '测试中'].includes(item.provider_status)
         ? item.provider_status : resultText ? '单证通返回' : '未返回文字',
       original, processed, preferred: processed || original,
+      comparison: item.alignedComparison !== false && crop && original && crop !== original ? [crop, original] : [], comparisonLabel: '印章原图',
       originalLabel, processedLabel: '单证通旋正图', preferredLabel: processed ? '单证通旋正图' : originalLabel,
       fields, formFields: [], otherCandidate: '',
       warning: processed ? '' : item.fallback_upload && original
@@ -115,7 +118,10 @@ export function sealWorkspaceModel(item) {
     ?? inputs.find(input => input.channel === 'receiving_primary' && input.rectangle_row_index !== purposeIndex
       && !objects(primary.form_rows).some(row => row.row_index === input.rectangle_row_index))?.rectangle_row_index;
   const original = sealImageUrl(item.original_url);
-  const processed = sealImageUrl(item.color_isolated_oriented_url || item.color_isolated_url);
+  const aligned = sealImageUrl(item.color_isolated_url);
+  const processed = sealImageUrl(item.color_isolated_oriented_url) || aligned;
+  const recovered = item.round_ring_recovery?.status === 'adopted';
+  const recoveredImage = recovered ? sealImageUrl(rgbSealPreview(item.unwrapped_url)) : '';
   const rowImage = index => {
     if (!Number.isInteger(index) || index < 0) return '';
     const channelOrder = form.selected_source === 'verified_grid_recovery'
@@ -157,11 +163,13 @@ export function sealWorkspaceModel(item) {
   const otherCandidate = candidate && candidate !== identity && !omittedNumber ? form.candidate_text : '';
   if (!form.managed) ({fields, formFields} = savedSealComponents(item));
   const resultText = selected || (form.managed ? '' : savedSealText(item));
-  return {adopted, managed: form.managed === true, selected,
+  return {...page, adopted: adopted || recovered, managed: form.managed === true, selected,
     text: resultText,
     emptyText: form.managed ? '尚无可采用的完整结果' : fields.length ? '已保存分项读数，请查看下方内容' : '这条记录未保存识别文字',
-    status: adopted ? '已采用' : form.managed ? '待核对' : resultText ? '识别文字' : fields.length ? '分项结果' : '无文字记录',
-    original, processed, preferred: processed || original, preferredLabel: processed ? '处理后' : '印章原图',
+    status: recovered ? '校准结果已采用' : adopted ? '已采用' : form.managed ? '待核对' : resultText ? '识别文字' : fields.length ? '分项结果' : '无文字记录',
+    original, processed, preferred: recoveredImage || processed || original,
+    comparison: item.alignedComparison !== false && original && aligned ? [original, aligned] : [], comparisonLabel: '同位置增强图',
+    preferredLabel: recoveredImage ? '校准后的环形文字展开' : processed ? '处理后' : '印章原图',
     fields, formFields, otherCandidate,
     warning: form.managed && !adopted ? (form.status === 'conflict'
       ? '识别结果存在分歧，请查看对应图片与识别过程。' : '尚未形成完整的印章文字，请查看原图。') : '',
@@ -182,7 +190,7 @@ export function renderSealWorkspace(item, {audit = ''} = {}) {
   return `<section class="seal-workspace"><header class="seal-result-heading"><h4>${model.remote ? '单证通印章识别结果' : '印章识别结果'}</h4><span class="seal-adoption${model.adopted ? ' is-adopted' : ''}">${escapeHtml(model.status)}</span></header>
     <div class="seal-final-text">${escapeHtml(model.text || model.emptyText)}</div>
     ${model.warning ? `<p class="seal-result-warning">${escapeHtml(model.warning)}</p>` : ''}
-    <div class="seal-image-entry">${button(model.preferredLabel, model.preferred, '查看印章图片')}<small>${model.remote ? model.processed ? '在左侧查看上传图与单证通返回图' : '在左侧查看上传图' : '在左侧查看原图与处理图'}</small></div>
+    <div class="seal-image-entry">${button(model.preferredLabel, model.preferred, '查看印章图片')}${model.pageUrl ? '<button type="button" class="text-button" data-seal-location>查看原图位置 ›</button>' : ''}<small>${model.remote ? model.processed ? '在左侧查看上传图与单证通返回图' : '在左侧查看上传图' : '在左侧查看原图与处理图'}</small></div>
     ${model.fields.length ? `<div class="seal-result-fields">${model.fields.map(row).join('')}</div>` : ''}
     ${model.otherCandidate ? `<details class="seal-other-candidate"><summary>${model.adopted ? '其他识别读数' : '待核对候选'}</summary><p>${escapeHtml(model.otherCandidate)}</p></details>` : ''}
     ${formFields}${process}</section>`;
@@ -210,6 +218,12 @@ export function bindSealWorkspaces(root, items, previewSeal, record = {}) {
     button.addEventListener('click', () => {
       root.querySelectorAll('[data-seal-evidence-url]').forEach(node => node.setAttribute('aria-pressed', String(node === button)));
       show(button.dataset.sealEvidenceUrl, button.dataset.sealEvidenceLabel, true);
+    });
+  });
+  root.querySelectorAll('[data-seal-location]').forEach(button => {
+    button.addEventListener('click', () => {
+      const model = selection();
+      show(model.pageUrl, model.pageLabel);
     });
   });
   activate(selected, false);

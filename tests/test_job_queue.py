@@ -909,3 +909,40 @@ def test_result_retry_uses_shared_settings_over_historical_plan(web_queue, monke
     else:
         actual = calls[0]['recognition_config']
     assert actual['fields'] == ['danzhengtong']
+
+
+@pytest.mark.parametrize(('scope', 'selected'), [
+    ('local', {'fields': ['paddle_v6'], 'seal': ['paddle_v6']}),
+    ('qingtong', {'seal': ['qingtong']}),
+    ('danzhengtong_page', {key: ['danzhengtong'] for key in ('fields', 'handwriting', 'date')}),
+    ('danzhengtong_seal', {'seal': ['danzhengtong']}),
+])
+def test_scoped_retry_keeps_its_exact_provider_plan_in_the_queue(web_queue, monkeypatch, scope, selected):
+    store = web_queue.job_store
+    queued(store)
+    first = store.claim()
+    store.finish(first, result())
+    result_id = store.get(first['id'])['result_id']
+    (web_queue.UPLOAD_DIR / 'saved.jpg').write_bytes(b'image')
+    settings = shared_settings()
+    settings['recognition_config']['seal'] = ['paddle_v6', 'qingtong', 'danzhengtong']
+    store.database.set_json_setting('recognition_defaults', settings)
+    monkeypatch.setattr(web_queue.application_runtime.analyzer.seal_api, 'enabled', True)
+    client = web_queue.app.test_client()
+    request = {'background': True, 'retry_scope': scope}
+    response = client.post(f'/api/results/{result_id}/retry', json=request)
+    assert response.status_code == 202, response.get_json()
+    assert client.post(f'/api/results/{result_id}/retry', json=request).status_code == 409
+    # Changing global preferences after enqueue cannot change the explicitly chosen retry.
+    store.database.set_json_setting('recognition_defaults', shared_settings('danzhengtong'))
+    job = store.claim()
+    payload = json.loads(job['payload_json'])
+    assert payload['_record_retry_scope'] == scope
+    assert {key: value for key, value in payload['recognition_config'].items()
+            if isinstance(value, list) and value} == selected
+    if scope.startswith('danzhengtong'):
+        remote = store.remote_detail(job['id'])
+        assert (remote['page']['status'] == 'queued') == (scope == 'danzhengtong_page')
+        assert ('stamps' in remote) == (scope == 'danzhengtong_seal')
+    else:
+        assert not job['_has_dzt_task']

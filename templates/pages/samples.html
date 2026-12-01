@@ -14,12 +14,20 @@
     </aside>
     <div class="sample-library">
       <header class="sample-library-heading">
-        <div><h2 id="sample-company-title">全部样单</h2><p id="sample-library-summary">正在加载样单…</p><p id="sample-execution-note" class="sample-execution-note">本地、清瞳、单证通一起运行</p></div>
+        <div><h2 id="sample-company-title">全部样单</h2><p id="sample-library-summary">正在加载样单…</p></div>
         <div class="sample-header-actions">
           <div class="sample-heading-actions">
             <button type="button" class="secondary-button" id="sample-classify" title="按已有测试结果自动归类" disabled>自动归类</button>
-            {% include "partials/sample_execution_menu.html" %}
-            <button type="button" class="primary-button" id="sample-run-company" aria-describedby="sample-run-progress" disabled>开始运行</button>
+            <button type="button" class="primary-button" id="sample-run-company" aria-expanded="false" aria-controls="sample-run-picker" aria-describedby="sample-run-progress" disabled>运行测试</button>
+            <button type="button" class="secondary-button" id="sample-stop-run" aria-describedby="sample-run-progress" title="结束当前进度栏对应的样单批次" hidden disabled>结束</button>
+            <div id="sample-run-picker" class="sample-run-picker" role="group" aria-label="运行测试" hidden>
+              <label for="sample-run-scope">测试范围</label>
+              <select id="sample-run-scope"></select>
+              <span id="sample-execution-field-label">测试方式</span>
+              {% include "partials/sample_execution_menu.html" %}
+              <p id="sample-execution-note" class="sample-execution-note">本地、清瞳、单证通一起运行</p>
+              <button type="button" class="primary-button" id="sample-run-confirm" disabled>运行测试</button>
+            </div>
           </div>
           <div id="sample-run-progress" class="sample-run-progress" role="status" aria-live="polite" hidden>
             <div><span id="sample-run-progress-label"></span><span id="sample-run-progress-note"></span></div>
@@ -44,13 +52,32 @@
         <button type="button" data-sample-status="未测试" aria-pressed="false">未测试</button>
         <button type="button" data-sample-status="测试中" aria-pressed="false">测试中</button>
         <button type="button" data-sample-status="已完成" aria-pressed="false">已完成</button>
+        <button type="button" data-sample-status="部分完成" aria-pressed="false">部分完成</button>
         <button type="button" data-sample-status="运行失败" aria-pressed="false">运行失败</button>
       </div>
-      <div id="sample-active-filters" class="sample-active-filters" hidden><div id="sample-result-filter-chips" class="sample-result-filter-chips" aria-label="已选筛选条件"></div><button type="button" id="sample-result-filters-clear" class="text-button" hidden>清空筛选</button><span id="sample-result-filters-count" role="status" aria-live="polite"></span><button type="button" id="sample-result-filters-run" class="secondary-button" hidden disabled>运行筛选结果</button></div>
-      <div id="sample-batch-actions" class="sample-batch-actions" aria-label="所选样单操作" hidden><button type="button" class="text-button" id="sample-clear-selection" disabled>已选 0 张</button><button type="button" class="secondary-button" id="sample-run-selected" disabled>运行所选</button><button type="button" class="secondary-button sample-delete-button" id="sample-delete-selected" disabled>删除所选</button></div>
+      <div id="sample-active-filters" class="sample-active-filters" hidden><div id="sample-result-filter-chips" class="sample-result-filter-chips" aria-label="已选筛选条件"></div><button type="button" id="sample-result-filters-clear" class="text-button" hidden>清空筛选</button><span id="sample-result-filters-count" role="status" aria-live="polite"></span><button type="button" id="sample-result-filters-run" class="secondary-button" aria-expanded="false" aria-controls="sample-run-picker" hidden disabled>测试筛选结果</button></div>
+      <div id="sample-batch-actions" class="sample-batch-actions" aria-label="所选样单操作" hidden>
+        <button type="button" class="text-button" id="sample-clear-selection" disabled>已选 0 张</button>
+        <button type="button" class="secondary-button" id="sample-run-selected" aria-expanded="false" aria-controls="sample-run-picker" disabled>测试所选</button>
+        <details id="sample-selection-more" class="sample-selection-more">
+          <summary>更多</summary>
+          <div><button type="button" class="secondary-button sample-delete-button" id="sample-delete-selected" disabled>删除所选</button></div>
+        </details>
+      </div>
       <p id="sample-feedback" role="status" class="sample-feedback"></p>
       <div id="sample-grid" class="sample-grid" data-view="grid" aria-label="样单卡片"></div>
-      <nav class="sample-pagination" aria-label="样单分页"><span id="sample-page-info"></span><div><button type="button" class="mini-button" id="sample-prev">上一页</button><span id="sample-page-number"></span><button type="button" class="mini-button" id="sample-next">下一页</button></div></nav>
+      <nav class="sample-pagination" aria-label="样单分页">
+        <span id="sample-page-info"></span>
+        <form id="sample-page-jump" novalidate>
+          <button type="button" class="mini-button" id="sample-prev">上一页</button>
+          <input type="text" id="sample-page-input" value="1" inputmode="numeric" aria-label="目标页码" aria-describedby="sample-page-number sample-page-error">
+          <span id="sample-page-total" aria-hidden="true">/ 1</span>
+          <span id="sample-page-number" class="sr-only"></span>
+          <button type="submit" class="mini-button" id="sample-page-submit">跳转</button>
+          <button type="button" class="mini-button" id="sample-next">下一页</button>
+        </form>
+        <span id="sample-page-error" class="sample-page-error" role="status"></span>
+      </nav>
     </div>
   </div>
 </section>
@@ -89,7 +116,7 @@
   </form>
 </dialog>
 <dialog id="sample-history-dialog" class="workspace-dialog sample-history-dialog" aria-labelledby="sample-history-title">
-  <header><div><h2 id="sample-history-title">样单测试记录</h2><p>最近 200 次单张测试</p></div><div><button type="button" class="secondary-button" id="sample-history-refresh">刷新</button> <button type="button" class="secondary-button" data-dismiss-dialog>关闭 ×</button></div></header>
+  <header><div><h2 id="sample-history-title">样单测试记录</h2><p>最近更新的 200 张样单，每张显示一条记录</p></div><div><button type="button" class="secondary-button" id="sample-history-refresh">刷新</button> <button type="button" class="secondary-button" data-dismiss-dialog>关闭 ×</button></div></header>
   <div id="sample-history-body" aria-live="polite"></div>
 </dialog>
 <dialog id="sample-statistics-dialog" class="workspace-dialog sample-statistics-dialog" aria-labelledby="sample-statistics-title">
@@ -97,7 +124,7 @@
   <p id="sample-statistics-export-feedback" class="sample-stat-export-feedback" role="status" aria-live="polite" aria-atomic="true"></p>
   <div class="sample-statistics-scope">
     <label>客户公司 <select id="sample-statistics-company"><option value="">全部公司</option></select></label>
-    <label>统计范围 <select id="sample-statistics-scope-mode" aria-describedby="sample-statistics-scope-note"><option value="latest">每张样单的最新测试</option><option value="batch">指定一次测试批次</option></select></label>
+    <label>统计范围 <select id="sample-statistics-scope-mode" aria-describedby="sample-statistics-scope-note"><option value="latest">每张样单的最新结果</option><option value="batch">按最新结果所属批次筛选</option></select></label>
     <label id="sample-statistics-batch-label" hidden>测试批次 <select id="sample-statistics-batch" aria-describedby="sample-statistics-scope-note"><option value="">请选择测试批次</option></select></label>
     <div class="sample-stat-type" role="group" aria-label="统计类型"><button type="button" data-stat-tab="date" aria-pressed="false">日期结果</button><button type="button" data-stat-tab="seal" class="active" aria-pressed="true">印章结果</button></div>
   </div>

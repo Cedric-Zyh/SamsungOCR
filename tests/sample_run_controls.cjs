@@ -52,7 +52,7 @@ test('run feedback shows per-run progress, remote waiting, completion and surviv
     services:{samples:{progress:async taskId=>{assert.equal(taskId,'batch-A');return progress;}}}};
   const view = createSampleRunProgress(args);
   view.initialize(); view.render({submitting:false,hasRunnable:true});
-  assert.match(h.$('#sample-run-company').innerHTML,/开始运行/);
+  assert.match(h.$('#sample-run-company').innerHTML,/运行测试/);
   view.start('batch-A',3,company);
   await view.refresh();
   assert.match(h.$('#sample-run-company').innerHTML,/运行中 1\/3/);
@@ -66,7 +66,7 @@ test('run feedback shows per-run progress, remote waiting, completion and surviv
   company='甲公司';
   progress = {total:3,processed:3,completed:3,finished:true};
   await view.refresh();
-  assert.match(h.$('#sample-run-company').innerHTML,/开始运行/);
+  assert.match(h.$('#sample-run-company').innerHTML,/运行测试/);
   assert.equal(h.$('#sample-run-company').disabled,false);
   assert.equal(h.$('#sample-run-progress-label').textContent,'已结束 3 / 3');
   assert.equal(h.$('#sample-run-progress-bar').value,3);
@@ -96,5 +96,38 @@ test('progress connection errors keep the last count and missing runs clear the 
   assert.match(h.$('#sample-run-progress-note').textContent,/正在重试/);
   failure = Object.assign(new Error('deleted'),{status:404}); await view.refresh();
   assert.equal(h.$('#sample-run-progress').hidden,true);
-  assert.match(h.$('#sample-run-company').innerHTML,/开始运行/);
+  assert.match(h.$('#sample-run-company').innerHTML,/运行测试/);
+});
+
+test('ending the displayed batch keeps late polling from restoring its running state', async () => {
+  const h = harness();
+  let resolveProgress, resolveStop, stops = 0;
+  const view = createSampleRunProgress({environment:h.environment,ui:{$:h.$},currentCompany:()=>'', services:{samples:{
+    progress:()=>new Promise(resolve => { resolveProgress = resolve; }),
+    stop:taskId=>new Promise(resolve => {
+      assert.equal(taskId, 'active-batch');
+      stops++;
+      resolveStop = resolve;
+    }),
+  }}});
+  const button = h.$('#sample-stop-run');
+  view.render({submitting:false,hasRunnable:true});
+  assert.equal(button.hidden, true);
+  view.start('active-batch', 2, '');
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, false);
+  const poll = view.refresh();
+  const stopping = view.stop();
+  assert.equal(button.textContent, '正在结束…');
+  assert.equal(button.disabled, true);
+  assert.equal(await view.stop(), null);
+  assert.equal(stops, 1);
+
+  resolveStop({total:2,processed:2,completed:1,cancelled:1,finished:true});
+  await stopping;
+  resolveProgress({total:2,processed:1,completed:1,running:1,finished:false});
+  await poll;
+  assert.equal(button.hidden, true);
+  assert.equal(h.$('#sample-run-company').disabled, false);
+  assert.equal(h.$('#sample-run-progress-note').textContent, '1 张已取消');
 });

@@ -180,9 +180,9 @@ def test_worker_results_images_and_history_remain_isolated(samples):
     assert client.get(f"/api/samples/results/{production}/ground-truth").json["exists"]
     assert client.get(f"/api/samples/results/{production}/review-history").json == []
     assert client.patch(f"/api/samples/results/{production}/review", json={}).status_code == 404
-    # A rerun is a new sample-only history entry.
+    # A rerun keeps the current saved result until its replacement is available.
     assert client.post("/api/samples/run", json={"filenames": ["one.png"]}).json["accepted"] == ["one.png"]
-    assert len(client.get("/api/samples/history").json) == 2
+    assert [row['result_id'] for row in client.get("/api/samples/history").json] == [production]
 
 
 def test_failures_keep_source_preview_and_can_be_retried(samples):

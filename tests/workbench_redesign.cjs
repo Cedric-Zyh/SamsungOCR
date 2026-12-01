@@ -15,7 +15,7 @@ function node(dataset = {}) {
     setAttribute(name, value) { this.attributes[name] = String(value); },
     removeAttribute(name) { delete this.attributes[name]; },
     addEventListener(type, callback) { if (!events.has(type)) events.set(type, []); events.get(type).push(callback); },
-    async dispatch(type, target = this) { for (const callback of events.get(type) || []) await callback({target}); },
+    async dispatch(type, target = this, details = {}) { for (const callback of events.get(type) || []) await callback({target, ...details}); },
     closest(selector) {
       return selector.split(',').some(part => {
         const key = part.trim().replace(/^\[data-|\]$/g, '').replace(/-([a-z])/g, (_, char) => char.toUpperCase());
@@ -336,6 +336,45 @@ test('opening one task retains the whole day and view records needs no batch sel
   await h.$('#task-view-records').dispatch('click');
   assert.equal(h.$('#task-drawer').open, false);
   assert.deepEqual(h.managedRecords, ['2026-09-10']);
+});
+
+test('drawer Escape closes after the slide and restores focus to its opener', async () => {
+  const h = harness(), drawer = h.$('#task-drawer'), trigger = h.$('#open-task-drawer');
+  const exit = deferred();
+  let cancelled = false, closed = 0, restored = false;
+  h.environment.document.activeElement = trigger;
+  trigger.isConnected = true;
+  trigger.focus = ({preventScroll}) => { restored = preventScroll; };
+  drawer.getAnimations = () => [{animationName: 'task-drawer-slide-out', finished: exit.promise}];
+  drawer.close = () => { closed++; drawer.open = false; return drawer.dispatch('close'); };
+  await trigger.dispatch('click');
+  await drawer.dispatch('cancel', drawer, {preventDefault: () => { cancelled = true; }});
+  await h.$('#close-task-drawer').dispatch('click');
+  assert.equal(cancelled, true);
+  assert.equal(drawer.open, true);
+  assert.equal(drawer.classList.contains('is-closing'), true);
+  assert.equal(closed, 0);
+  exit.resolve(); await exit.promise;
+  assert.equal(closed, 1);
+  assert.equal(drawer.open, false);
+  assert.equal(trigger.attributes['aria-expanded'], 'false');
+  assert.equal(h.environment.document.body.classList.contains('task-drawer-open'), false);
+  assert.equal(restored, true);
+});
+
+test('a reopened drawer stays open after the old exit and a route change closes it immediately', async () => {
+  const h = harness(), drawer = h.$('#task-drawer');
+  const exit = deferred();
+  h.$('#dzt-result-dialog').close = () => {};
+  drawer.getAnimations = () => [{animationName: 'task-drawer-slide-out', finished: exit.promise}];
+  h.controller.drawer.open();
+  h.controller.drawer.close();
+  h.controller.drawer.open();
+  exit.resolve(); await exit.promise;
+  assert.equal(drawer.open, true);
+  assert.equal(drawer.classList.contains('is-closing'), false);
+  await h.environment.window.dispatch('hashchange');
+  assert.equal(drawer.open, false);
 });
 
 test('drawer selected start crosses imports without inheriting the records batch filter', async () => {

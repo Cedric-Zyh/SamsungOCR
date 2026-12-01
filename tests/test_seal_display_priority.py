@@ -111,6 +111,41 @@ def test_matching_text_cannot_bypass_pending_standard_shape_check():
         assert (selected['state'], selected['value']) == ('部分匹配', REQUIRED)
     check = project_sample_seal_result(result)['seal_check']
     assert check['reliable'] is False
+    assert check['message'] == '文字匹配，标准章核验待确认'
+    assert project_sample_seal_result(project_sample_seal_result(result))['seal_check'] == check
+
+
+def test_manual_standard_source_correction_resolves_combined_without_rewriting_provider_results():
+    from receipt_ocr.domain.seal_standards import seal_candidates
+    requirement = '三星手机（南方韵和海雅）服务中心维修专用章'
+    dzt_text = '三星手机(南方韵和海雅)服务中心 维修专用章 *维修热线:82533861*'
+    wrong = '198EE928有牌新三星手机南方韵和海雅服务中维修专用章'
+    dzt = {'recognized': dzt_text, 'status': '匹配', 'reliable': True, 'source': '单证通'}
+    result = {'id': 2526, 'filename': '7299677690.jpg', 'sample_center': True,
+              'fields': {'签章要求': requirement}, 'seal_check': deepcopy(dzt),
+              'recognition_config': {'seal': ['paddle_v6', 'danzhengtong']},
+              'recognition_variants': {'seal': [
+                  {'method': 'paddle_v6', 'details': {'seal_check': {'recognized': wrong, 'status': '不匹配'}}},
+                  {'method': 'danzhengtong', 'details': {'seal_check': dzt}},
+              ]},
+              'processing_artifacts': {'seals': [{'original_url': '/files/samples/selected.png',
+                  'shape_code': 'ellipse', 'color': 'red', 'matching_texts': [wrong]}]}}
+    before = deepcopy(result)
+    standard = {'id': 144, 'shape': 'ellipse', 'color': 'red', 'requirement': requirement,
+                'recognized': requirement, 'recognized_source': 'manual', 'source_kind': 'sample',
+                'source_result_id': 2526, 'source_filename': '7299677690.jpg',
+                'candidate_id': seal_candidates(result)[0]['id']}
+    checked = apply_standard_check(result, standard)
+    view = project_sample_seal_result(checked)
+    assert view['seal_standard_check']['status'] == 'matched'
+    assert view['seal_check']['status'] == '匹配'
+    assert '人工校正' in view['seal_check']['message']
+    filters = sample_result_filters({'status': 'succeeded'}, {}, result=view)['seals']
+    assert filters['combined']['state'] == filters['danzhengtong']['state'] == '匹配'
+    assert filters['local:paddle_v6']['state'] == '不匹配'
+    assert view['processing_artifacts'] == before['processing_artifacts']
+    assert view['recognition_variants']['seal'][1]['details']['seal_check']['recognized'] == dzt_text
+    assert result == before
 
 
 def test_partial_display_keeps_observed_number_over_a_later_bare_purpose_reading():

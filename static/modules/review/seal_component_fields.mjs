@@ -36,6 +36,9 @@ function activeReads(item) {
 
 export function savedSealText(item) {
   if (isDanzhengtongSealArtifact(item) && text(item.provider_text)) return text(item.provider_text);
+  if (item.round_ring_recovery?.status === 'adopted' && text(item.unwrapped_text)) {
+    return [text(item.unwrapped_text), text(item.round_type_band_text)].filter(Boolean).join(' ');
+  }
   return ['combined_text', 'rectangular_text', 'same_region_reconstructed_text',
     'round_type_band_reconstructed_text', 'unwrapped_text', 'isolated_text',
     'color_isolated_oriented_text', 'color_isolated_text', 'secondary_read_text']
@@ -157,6 +160,7 @@ export function sealProcessingSteps(item) {
     ['方向校正', item.color_isolated_oriented_url],
     ['文字分区', item.multi_zone_layout?.overlay_url || item.double_border_layout?.overlay_url || item.rectangular_layout_url],
     ['外圈文字处理', item.ring_input_url],
+    ['圆章边框校准', item.round_ring_recovery?.status === 'adopted' ? item.round_ring_recovery.border_url : ''],
     ['环形文字展开', rgbSealPreview(item.unwrapped_url)],
     ['编号区域', item.stamp_number_url || item.code_line_url],
   ].filter(([, url]) => url && !seen.has(url) && seen.add(url)).map(([label, url]) => ({label, url}));

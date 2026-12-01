@@ -34,13 +34,13 @@ export function summarizeCoverage(rows = [], tab = 'seal') {
     if (TERMINAL.has(row.job_status)) result.tested++;
     if (!row.job_status) result.untested++;
     if (PENDING.has(row.job_status)) result.pending++;
-    if (row.job_status === 'failed') result.failed++;
     if (rowAnnotated(row, tab)) {
       result.annotated++;
       if (tab === 'date' ? !!row.expected_date : row.expected_seal === '匹配') result.positive++;
       else result.negative++;
     } else result.unannotated++;
     const cells = rowCells(row, tab);
+    if (cells.some(cell => cell.state === '失败')) result.failed++;
     if (cells.some(cell => SCORED.has(cell.state))) result.evaluable++;
     if (cells.some(cell => BAD.has(cell.state))) result.anomalies++;
   }

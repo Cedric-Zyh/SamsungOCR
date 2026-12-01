@@ -1,3 +1,5 @@
+import pytest
+
 from receipt_ocr.recognition.date.evidence import (
     normalize_date_only_rows,
     normalize_date_only_text,
@@ -8,6 +10,7 @@ from receipt_ocr.domain.ocr import TextObservation
 
 def test_date_line_ocr_uses_clean_views_and_keeps_raw_as_audit_only(tmp_path, monkeypatch):
     from receipt_ocr.providers import paddle_runtime
+    from receipt_ocr.recognition.date.audit.artifacts import _publish_date_region
     from receipt_ocr.recognition.date.ocr.regions import (
         _recognize_region_lines,
     )
@@ -32,13 +35,14 @@ def test_date_line_ocr_uses_clean_views_and_keeps_raw_as_audit_only(tmp_path, mo
     region.images.line_raw = paths["date-line-original.jpg"]
     region.images.line_color_clean = paths["date-line-clean.png"]
     region.images.line_positioned_frame_clean = paths["date-line-frame.png"]
-    region.images.line_box = (0.0, 0.0, 1.0, 1.0)
+    region.images.line_box = (.2, .25, .5, .5)
+    region.images.x, region.images.y, region.images.width, region.images.height = .3, .6, .4, .2
     run = DateCropRun(
         source=tmp_path / "source.jpg",
         anchor_y=0.0,
         required_text="2025-08-11",
-        artifact_dir=None,
-        artifact_url_prefix="",
+        artifact_dir=tmp_path,
+        artifact_url_prefix="/files/artifacts/test",
         ocr_backend="paddle_v6",
         allow_strict_date_without_requirement=False,
         creation_text="",
@@ -62,6 +66,9 @@ def test_date_line_ocr_uses_clean_views_and_keeps_raw_as_audit_only(tmp_path, mo
         "2025年8月11日",
         "2025年8月11日",
     ]
+    _publish_date_region(run, region)
+    assert run.artifacts[0]["page_box"] == pytest.approx((.3, .6, .4, .2))
+    assert run.artifacts[0]["date_line_page_box"] == pytest.approx((.38, .65, .2, .1))
 
 
 def test_normalize_date_only_text_removes_non_date_words_and_normalizes_numeric_date():

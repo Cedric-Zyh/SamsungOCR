@@ -13,6 +13,11 @@ RESULT_WAIT_TIMEOUT_SECONDS = 300
 RESULT_WAIT_TIMEOUT_ERROR = '单证通等待识别结果超过 5 分钟（300 秒），已停止查询，请重试'
 
 
+def uses_signing_area(plan: dict) -> bool:
+    return ('danzhengtong' in (plan.get('date') or ())
+            and 'danzhengtong' not in (plan.get('fields') or ()))
+
+
 def result_deadline(submitted_at):
     try:
         return (datetime.fromisoformat(submitted_at) + timedelta(seconds=RESULT_WAIT_TIMEOUT_SECONDS)).isoformat(timespec='seconds')
@@ -35,6 +40,20 @@ def result_wait_expired(submitted_at, observed_at):
 def result_timeout_error(state):
     branches = ([state['page']] if state.get('page_required') else []) + state.get('requests', [])
     return RESULT_WAIT_TIMEOUT_ERROR if any(branch.get('failure_code') == 'result_timeout' for branch in branches) else ''
+
+
+def recheck_expired_request(branch):
+    """An explicit retry gets one final GET before considering a new POST."""
+    branch.pop('failure_code', None)
+    branch.pop('timed_out_at', None)
+    branch.update(status='waiting', retry_check=True, next_query_at='', error='')
+
+
+def reset_seal_request(branch):
+    crop_keys = ('index', 'input_path', 'input_sha256', 'input_url', 'original_url', 'color', 'region')
+    crop = {key: branch[key] for key in crop_keys if key in branch}
+    branch.clear()
+    branch.update(crop, status='queued', req_uuid='', query_count=0, next_query_at='')
 
 
 def branch_due(value, timestamp):
@@ -130,10 +149,12 @@ def aggregate_remote(state):
     failure = any(item.get('status') == 'failed' for item in branches)
     status = ('queued' if queued else 'waiting' if waiting else
               ('failed' if state.get('timeout_applied') else 'received') if result_timeout_error(state) else
+              'received' if state.get('apply_failed_branches') else
               'unknown' if unknown and not success else
               'failed' if failure and not success and state.get('page_required') else 'received')
     due = min((item.get('next_query_at') or '' for item in waiting), default='')
-    errors = ([f"整页：{page['error']}"] if page.get('error') else [])
+    page_label = '签收区' if page.get('input_kind') == 'signing_area' else '整页'
+    errors = ([f"{page_label}：{page['error']}"] if page.get('error') else [])
     if state.get('preparation_error'):
         errors.append('印章准备：' + state['preparation_error'])
     errors.extend(f"印章{item.get('index', 0) + 1}：{item['error']}" for item in children if item.get('error'))

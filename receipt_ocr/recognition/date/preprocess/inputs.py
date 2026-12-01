@@ -24,6 +24,7 @@ def _prepare_date_region(run: DateCropRun, region: DateCropRegion) -> None:
             tight=region.tight,
             raw_destination=region.images.raw,
             color_clean_destination=region.images.color_clean,
+            clean_page=run.clean_page,
             # Far-below handwritten audit notes are often centered
             # under the stamp instead of aligned to the printed date
             # cell. Widen only this audit crop; its evidence remains
@@ -51,9 +52,8 @@ def _prepare_date_region(run: DateCropRun, region: DateCropRegion) -> None:
         lower=is_lower,
     )
     # Keep a safe thresholded line only for the internal table-line OCR
-    # candidate.  The displayed frame-clean image below is made from the
-    # aggressively red-suppressed preview, so stamp color does not remain in
-    # the user-facing derivative.
+    # candidate. The displayed frame-clean image below uses the color-clean
+    # date line.
     run.services.save_date_line_crop(
         region.images.crop,
         region.images.line_table_clean,
