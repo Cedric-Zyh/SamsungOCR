@@ -210,7 +210,7 @@ def test_pale_interpolation_bridge_does_not_keep_the_entire_type_row(tmp_path):
 
 
 def test_partial_multi_zone_failure_keeps_completed_inputs_before_ring_fallback(tmp_path, monkeypatch):
-    from types import SimpleNamespace
+    from receipt_ocr.imaging.contracts import SealRegion
     from receipt_ocr.recognition.seal.preprocess import inputs
 
     events = []
@@ -241,8 +241,10 @@ def test_partial_multi_zone_failure_keeps_completed_inputs_before_ring_fallback(
         return {}, {"status": "not_needed"}
 
     monkeypatch.setattr(inputs, "recover_number_punctuation", recover)
-    artifact, jobs = inputs.prepare_inputs(tmp_path / "not-read.png", SimpleNamespace(color="red"),
+    region = SealRegion(.1, .2, .4, .4, "red", "收货客户章", .2)
+    artifact, jobs = inputs.prepare_inputs(tmp_path / "not-read.png", region,
                                           0, tmp_path, "/files", "paddle_v6", "none")
+    assert artifact["page_box"] == region.page_box
     assert artifact["multi_zone_fallback"] == "later zone unavailable"
     assert artifact["errors"] == []
     assert [entry["channel"] for entry, _ in jobs] == ["layout_inner", "ring"]

@@ -399,16 +399,29 @@ def test_reference_changes_refresh_pending_list_summaries_but_preserve_confirmed
     assert db.get_result(confirmed)['review_status']=='确认通过'
 
 
-def sample_standard_source():
-    from sample_support import SampleCenter
+def save_sample_result(service, client, filename, stamp):
     from receipt_ocr.samples.urls import sample_urls
+    from test_sample_library import upload
+
+    imported = upload(client, filename)
+    assert imported.status_code == 201
+    assert imported.json['imported'][0]['filename'] == filename
+    queued = client.post('/api/samples/run', json={'filenames': [filename], 'mode': 'local'})
+    assert queued.status_code == 202
+    job = service.store.claim()
+    assert job['filename'] == filename
+    assert service.store.finish(job, sample_urls(receipt(stamp)))
+    return service.store.get(job['id'])['result_id']
+
+
+def sample_standard_source(client):
+    from sample_support import SampleCenter
+
     service = SampleCenter(web)
     folder = service.artifact_dir / "test"
     folder.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (40, 24), "blue").save(folder / "0-oriented.png")
-    result_id = service.database.insert_result(
-        filename="sample-only.png", stored_name="sample:sample-only.png",
-        preview_name="", task_id="", result=sample_urls(receipt(artifact(color="blue"))))
+    result_id = save_sample_result(service, client, "sample-only.png", artifact(color="blue"))
     return service, result_id
 
 
@@ -416,7 +429,7 @@ def test_view_sample_can_register_shared_standard_without_using_same_id_producti
     db, client, add, _ = app_store
     production_id = add(artifact(), requirement="其他正式回单公司")
     before = db.get_result(production_id)
-    service, sample_id = sample_standard_source()
+    service, sample_id = sample_standard_source(client)
     assert sample_id == production_id
     sample_before = service.database.get_result(sample_id)
     detail = client.get(f"/api/samples/results/{sample_id}").get_json()
@@ -449,7 +462,7 @@ def test_sample_standard_accepts_manual_text_and_keeps_both_databases_source_rec
     db, client, add, _ = app_store
     production_id = add(artifact(), requirement='另一正式回单')
     production_before = db.get_result(production_id)
-    service, sample_id = sample_standard_source()
+    service, sample_id = sample_standard_source(client)
     sample_before = service.database.get_result(sample_id)
     detail = client.get(f'/api/samples/results/{sample_id}').get_json()
     response = client.post(f'/api/samples/results/{sample_id}/seal-standard', json={
@@ -469,7 +482,7 @@ def test_sample_standard_replacement_rejects_stale_views_and_preserves_source_id
     db, client, add, _ = app_store
     saved = register(client, add(artifact())).get_json()["standard"]
     assert saved["source_kind"] == "receipt"
-    _, sample_id = sample_standard_source()
+    _, sample_id = sample_standard_source(client)
     detail = client.get(f"/api/samples/results/{sample_id}").get_json()
     payload = {"candidate_id": detail["seal_standard_check"]["candidates"][0]["id"],
                "review_revision": detail["review_revision"], "standard_revision": saved["revision"]}
@@ -487,7 +500,7 @@ def test_sample_standard_replacement_rejects_stale_views_and_preserves_source_id
 
 def test_sample_registration_rejects_missing_artifacts_and_path_escape(app_store):
     db, client, _, _ = app_store
-    service, sample_id = sample_standard_source()
+    service, sample_id = sample_standard_source(client)
     (service.artifact_dir / "test" / "0-oriented.png").unlink()
     detail = client.get(f"/api/samples/results/{sample_id}").get_json()
     endpoint = f"/api/samples/results/{sample_id}/seal-standard"
@@ -496,8 +509,7 @@ def test_sample_registration_rejects_missing_artifacts_and_path_escape(app_store
     assert client.post(endpoint, json=payload).status_code == 400
     escaping = artifact()
     escaping["color_isolated_oriented_url"] = "/files/samples/artifacts/../../outside.png"
-    other = service.database.insert_result(filename="escape.png", stored_name="sample:escape.png",
-        preview_name="", task_id="", result=receipt(escaping))
+    other = save_sample_result(service, client, "escape.png", escaping)
     detail = client.get(f"/api/samples/results/{other}").get_json()
     payload.update(candidate_id=detail["seal_standard_check"]["candidates"][0]["id"],
                    review_revision=detail["review_revision"])

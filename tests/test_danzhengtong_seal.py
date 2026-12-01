@@ -20,6 +20,11 @@ def credentials(**kwargs):
                         key_id='test-gateway', callback_url='https://example.com/notify', **kwargs)
 
 
+@pytest.fixture(autouse=True)
+def isolate_seal_settings(monkeypatch):
+    monkeypatch.setattr(dzt, '_software_settings', credentials(download_seal_images=True))
+
+
 def commit(text='北京恒远恒信科技发展有限公司 收发货专用章', color='蓝色', shape='椭圆章'):
     return {name: {'value': value, 'ratio': .83, 'position': []} for name, value in {
         '收货客户印章': text, '印章颜色': color, '印章类型': shape,

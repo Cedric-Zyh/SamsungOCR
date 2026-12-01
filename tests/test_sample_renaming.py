@@ -180,11 +180,13 @@ def test_renaming_preserves_annotations_history_statistics_reruns_and_deletion(s
     assert {row['filename'] for row in client.get('/api/samples/history').json} == {name}
     assert center.database.get_result(first_id)['filename'] == name
     assert center.database.get_result(second_id)['filename'] == name
-    truth = client.get(f'/api/samples/results/{first_id}/ground-truth').json
+    assert client.get(f'/api/samples/results/{first_id}/ground-truth').status_code == 404
+    truth = client.get(f'/api/samples/results/{second_id}/ground-truth').json
     assert truth['filename'] == name
     assert truth['entry']['human_note'] == '保留人工标注'
     assert len(truth['history']) == 1
     assert truth['history'][0]['filename'] == name
+    assert truth['history'][0]['result_id'] == first_id
     stat = next(item for item in client.get('/api/samples/statistics').json['items'] if item['filename'] == name)
     assert stat['company'] == '甲公司'
     center, _, third_id = run_sample(ctx, client, name, {'客户订单号': '7330650854'})
@@ -192,7 +194,7 @@ def test_renaming_preserves_annotations_history_statistics_reruns_and_deletion(s
     assert client.post('/api/samples/delete', json={'filenames': [name]}).status_code == 200
     assert not original.exists()
     assert client.get('/api/samples/history').json == []
-    assert client.get(f'/api/samples/results/{first_id}').status_code == 404
+    assert client.get(f'/api/samples/results/{third_id}').status_code == 404
 
 
 def test_worker_recognition_result_drives_renaming(samples):

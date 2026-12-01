@@ -198,7 +198,7 @@ def test_persisted_date_selection_is_shared_by_detail_list_filters_statistics_an
     worksheet = load_workbook(BytesIO(export.data))['样单明细']
     rows = list(worksheet.values)
     header_index = next(index for index, row in enumerate(rows) if row[0] == '样单编号')
-    date_column = rows[header_index].index('识别日期 · 识别内容')
+    date_column = rows[header_index].index('综合日期 · 识别内容')
     row = next(row for row in rows[header_index + 1:] if row[1] == 'one.png')
     assert row[date_column].date().isoformat() == '2025-02-21'
     assert service.database.get_result(result_id)['recognition_variants'] == current['recognition_variants']

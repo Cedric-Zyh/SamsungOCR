@@ -347,7 +347,7 @@ def test_compact_projection_preserves_signature_review_and_recognition_config():
     assert projected['recognition_config'] == PLAN
 
 
-def test_list_endpoint_uses_latest_sample_job_and_carries_only_compact_filter_data(samples):
+def test_list_endpoint_shows_latest_job_progress_with_compact_saved_evidence(samples):
     ctx, client = samples
     center = SampleCenter(ctx)
     options = {'ocr_backend': 'paddle_v6', 'seal_recognition_mode': 'qingtong', 'recognition_config': PLAN}
@@ -364,8 +364,12 @@ def test_list_endpoint_uses_latest_sample_job_and_carries_only_compact_filter_da
     assert item['result_filters']['date']['accuracy'] == '待标注'
     assert 'processing_artifacts' not in item
     assert {'qingtong_template', 'qingtong_ocr', 'danzhengtong'} <= {s['key'] for s in data['filter_seal_sources']}
-    center.store.enqueue(['one.png'], options, settings)
-    item = next(row for row in client.get('/api/samples').json['items'] if row['filename'] == 'one.png')
-    assert item['result_filters']['date']['state'] == '测试中'
-    assert item['result_filters']['seals']['qingtong_ocr']['value'] == ''
+    rerun = center.store.enqueue(['one.png'], options, settings)
+    waiting = next(row for row in client.get('/api/samples').json['items'] if row['filename'] == 'one.png')
+    assert waiting['task_id'] == rerun['task_id']
+    assert waiting['job_status'] == 'queued'
+    assert waiting['status'] == '测试中'
+    assert waiting['retained_results'] is True
+    assert waiting['result_id'] == item['result_id']
+    assert waiting['result_filters'] == item['result_filters']
     assert ctx.database.list_results() == []

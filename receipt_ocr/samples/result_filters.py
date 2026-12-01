@@ -12,6 +12,7 @@ from receipt_ocr.domain.sample_seal_decision import (
     SAMPLE_SEAL_DECISIONS, sample_seal_decision, sample_warehouse_code_adjustment,
 )
 from receipt_ocr.domain.parsing.parsing_seals import compare_seal_text_strict
+from receipt_ocr.domain.stages import STAGES
 from .channel_filters import RECOGNITION_SOURCES, date_source_filters, signature_source_filters
 
 
@@ -164,10 +165,11 @@ def is_current_sample_result(con, result_id):
 
 def sample_recognition_config(options, result):
     saved = result.get('recognition_config')
-    if isinstance(saved, dict) and saved:
+    # Some legacy results saved acceptance rules without a provider plan.
+    if isinstance(saved, dict) and any(isinstance(saved.get(stage), list) for stage in STAGES):
         return saved
     planned = options.get('recognition_config')
-    return planned if isinstance(planned, dict) else saved if isinstance(saved, dict) else None
+    return planned if isinstance(planned, dict) else None
 
 
 # An active job still displays the latest saved result for the sample.

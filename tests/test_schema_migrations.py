@@ -93,7 +93,7 @@ def test_concurrent_database_and_queue_upgrades_run_once(tmp_path):
         list(pool.map(initialize, range(3)))
     with Database(path).connect() as con:
         assert [tuple(r) for r in con.execute('SELECT component,COUNT(*) FROM schema_migrations GROUP BY component ORDER BY component')] == [
-            ('danzhengtong_jobs', 2), ('receipts', 2), ('recognition_jobs', 1)]
+            ('danzhengtong_jobs', 3), ('receipts', 2), ('recognition_jobs', 1)]
 
 
 def test_newer_or_rewritten_migration_is_rejected(tmp_path):

@@ -6,8 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 import requests
+from PIL import Image
 
 from receipt_ocr import danzhengtong as dzt
+from receipt_ocr.application.context import DocumentContext
 from receipt_ocr.persistence.database import Database
 from receipt_ocr.jobs.store import JobStore
 from receipt_ocr.jobs.worker import JobWorker
@@ -36,6 +38,13 @@ def settings():
 
 def response(body):
     return SimpleNamespace(raise_for_status=lambda: None, json=lambda: body)
+
+
+@pytest.fixture
+def document_context(tmp_path):
+    source = tmp_path / 'sample.jpg'
+    Image.new('RGB', (32, 48), 'white').save(source)
+    return DocumentContext(source)
 
 
 def test_queue_api_reports_actual_stage_while_provider_is_still_running(bind_application_runtime, store, tmp_path, monkeypatch):
@@ -124,9 +133,7 @@ def test_progress_column_migrates_existing_jobs_idempotently(store):
     assert store.get(job_id)['status'] == 'queued'
 
 
-def test_provider_failure_replaces_active_progress_and_keeps_sanitized_error(tmp_path, monkeypatch):
-    source = tmp_path / 'sample.jpg'
-    source.write_bytes(b'image')
+def test_provider_failure_replaces_active_progress_and_keeps_sanitized_error(document_context, monkeypatch):
     cfg = settings()
     calls, events = [], []
     def request(*args, **kwargs):
@@ -138,7 +145,7 @@ def test_provider_failure_replaces_active_progress_and_keeps_sanitized_error(tmp
     with progress_reporting(events.append):
         for stage in ('fields', 'date', 'seal'):
             with pytest.raises(RuntimeError, match='connection refused'):
-                dzt.stage_result(SimpleNamespace(source=source, filename=source.name), stage, cache)
+                dzt.stage_result(document_context, stage, cache)
     assert [event['stage'] for event in events] == ['uploading', 'failed']
     assert 'connection refused' in events[-1]['error_message']
     assert cfg.app_secret not in events[-1]['error_message']
@@ -188,9 +195,7 @@ def test_model_progress_exposes_target_model_phase_and_timing(store):
     assert any('签收日期 · 完成' == event['title'] and 'Paddle Server' in event['detail'] for event in history['events'])
 
 
-def test_wait_timeout_switches_progress_to_the_real_error(tmp_path, monkeypatch):
-    source = tmp_path / 'sample.jpg'
-    source.write_bytes(b'image')
+def test_wait_timeout_switches_progress_to_the_real_error(document_context, monkeypatch):
     def request(method, url, **kwargs):
         if 'files' in kwargs:
             return response({'status': True, 'fileId': 'file'})
@@ -204,7 +209,7 @@ def test_wait_timeout_switches_progress_to_the_real_error(tmp_path, monkeypatch)
     monkeypatch.setattr(dzt.time, 'monotonic', lambda: elapsed[0])
     events = []
     with progress_reporting(events.append), pytest.raises(RuntimeError, match='等待识别结果超时'):
-        dzt.stage_result(SimpleNamespace(source=source, filename=source.name), 'fields', {})
+        dzt.stage_result(document_context, 'fields', {})
     assert events[-2]['stage'] == 'waiting'
     assert events[-2]['poll_count'] == 1
     assert events[-1]['stage'] == 'failed'
@@ -214,12 +219,10 @@ def test_wait_timeout_switches_progress_to_the_real_error(tmp_path, monkeypatch)
 @pytest.mark.parametrize('pause_at', ['delay', 'response'])
 @pytest.mark.parametrize('resume', [True, False])
 def test_pause_stops_queries_and_resume_uses_same_request_without_resetting_deadline(
-        store, tmp_path, monkeypatch, pause_at, resume):
+        store, document_context, monkeypatch, pause_at, resume):
     from datetime import datetime, timedelta
-    from receipt_ocr.application.context import DocumentContext
     elapsed, calls, events = [0.0], [], []
     pause_started = [False]
-    source = tmp_path / 'sample.jpg'; source.write_bytes(b'image')
     job = store.claim()
 
     def sleep(seconds):
@@ -259,10 +262,10 @@ def test_pause_stops_queries_and_resume_uses_same_request_without_resetting_dead
         store.update_progress(job, event)
     with progress_reporting(update, paused=store.is_paused):
         if resume:
-            assert dzt.stage_result(DocumentContext(source), 'fields', {})['fields']['客户名称'] == '客户'
+            assert dzt.stage_result(document_context, 'fields', {})['fields']['客户名称'] == '客户'
         else:
             with pytest.raises(RuntimeError, match='超时（6 秒），已停止查询'):
-                dzt.stage_result(DocumentContext(source), 'fields', {})
+                dzt.stage_result(document_context, 'fields', {})
             assert elapsed[0] == pytest.approx(6)
     assert any(event['stage'] == 'paused' for event in events)
     assert events[-1]['stage'] == ('completed' if resume else 'failed')

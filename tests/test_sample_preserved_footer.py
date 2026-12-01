@@ -119,6 +119,8 @@ def test_legacy_provider_history_restores_confirmed_footer_without_assembly_snap
 @pytest.mark.parametrize('present', [True, False, None])
 def test_saved_incremental_combine_uses_explicit_footer_evidence(tmp_path, present):
     original = receipt_result(present)
+    if present is None:
+        original.pop('ocr_observations')
     branch = retained_branch([(original, {})], remote_plan(), 'same-source')
     snapshot = branch['snapshot']
     # Explicit page evidence wins over an inconsistent saved boolean in either
